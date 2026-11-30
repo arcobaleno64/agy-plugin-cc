@@ -215,11 +215,13 @@ export function createAgyStreamReader() {
         !Array.isArray(result) &&
         typeof result.status === "string" &&
         result.status.trim().length > 0 &&
-        (typeof result.response === "string" || typeof result.error === "string") &&
         (result.conversation_id == null || typeof result.conversation_id === "string")
       ) {
-        state.resultObserved = true;
-        state.envelope = result;
+        const hasResultText = typeof result.response === "string" || typeof result.error === "string";
+        if (!hasResultText && !result.conversation_id?.trim()) return;
+
+        if (hasResultText || !state.resultObserved) state.envelope = result;
+        state.resultObserved ||= hasResultText;
         noteConversationId(result.conversation_id);
       }
       return;
@@ -262,7 +264,7 @@ export function createAgyStreamReader() {
     stepUpdatesObserved() {
       return state.stepUpdatesObserved;
     },
-    /** Whether a `result` event arrived in the stream. */
+    /** Whether a result with a string response or error arrived. */
     resultObserved() {
       return state.resultObserved;
     },

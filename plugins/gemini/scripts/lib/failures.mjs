@@ -338,8 +338,8 @@ export function classifyCliFailure(input = {}) {
 
   const code = errorCode(data);
   const signal = compactText(data.signal);
-  // Process termination signals and spawn buffer exhaustion outrank stream/stderr prose.
-  if (signal === "SIGINT") {
+  // Explicit cancellation, process signals, and buffer exhaustion outrank stream/stderr prose.
+  if (data.cancelled || signal === "SIGINT") {
     return normalizeFailure("cancelled", data);
   }
   if (code === "ENOBUFS") {
@@ -371,7 +371,7 @@ export function classifyCliFailure(input = {}) {
   }
   const structuredText = agyError.text;
 
-  if (data.cancelled || /cancel(l)?ed|aborted|SIGINT/i.test(structuredText)) {
+  if (/cancel(l)?ed|aborted|SIGINT/i.test(structuredText)) {
     return normalizeFailure("cancelled", data);
   }
   // Ahead of `auth` deliberately. The floor refusal's own text mentions

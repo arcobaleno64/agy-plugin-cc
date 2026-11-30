@@ -35,6 +35,14 @@ test("the conversation id is picked up even before the result arrives", () => {
   assert.equal(reader.state.conversationId, CONV);
 });
 
+test("a metadata-only result preserves its envelope and conversation id without denial telemetry", () => {
+  const result = { conversation_id: CONV, status: "ERROR" };
+  const reader = readAgyStream(JSON.stringify({ event: "result", result }));
+  assert.equal(reader.state.conversationId, CONV);
+  assert.deepEqual(reader.envelope(), result);
+  assert.equal(reader.resultObserved(), false);
+});
+
 test("a delta on a step that is not agent_response is never treated as answer text", () => {
   // The failure this guards against is silent corruption of the one output the
   // reader exists to preserve.
@@ -119,6 +127,25 @@ function stubRun({ stdout = "", stderr = "", status = 0, ...rest } = {}) {
   fn.calls = calls;
   return fn;
 }
+
+test("an unverified AGY write resume refusal gives actionable options", async () => {
+  const runCommandFn = stubRun();
+
+  await assert.rejects(
+    runGeminiTurn("/repo", { prompt: "continue", resumeLast: true, write: true }, {
+      runCommandFn,
+      detectEngineFn: agyEngine("1.5.16")
+    }),
+    (error) => {
+      assert.match(error.message, /Refusing to resume a write-capable AGY conversation/);
+      assert.match(error.message, /fresh .*--write/i);
+      assert.match(error.message, /resume once without --write/i);
+      assert.doesNotMatch(error.message, /allowUnverifiedResumeWorkspace/);
+      return true;
+    }
+  );
+  assert.equal(runCommandFn.calls.length, 0);
+});
 
 function outputFormatOf(call) {
   const at = call.args.indexOf("--output-format");
@@ -660,4 +687,63 @@ test("timeout and signal are preserved alongside deniedTools telemetry even with
   );
   assert.equal(outerInnerConflictReader.initConversationConflict(), true);
   assert.equal(outerInnerConflictReader.initCwd(), null);
+});
+
+// --- repro: stop-gate findings on the metadata-only result handling and the
+// --- unverified-resume message (2026-11-29) ----------------------------------
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { initGitRepo } from "./helpers.mjs";
+
+test("a metadata-only result arriving after a real result does not replace it", () => {
+  const real = { conversation_id: CONV, status: "SUCCESS", response: "Done." };
+  const stub = { conversation_id: CONV, status: "SUCCESS" };
+  const reader = readAgyStream([
+    JSON.stringify({ event: "result", result: real }),
+    JSON.stringify({ event: "result", result: stub })
+  ].join("\n"));
+  assert.deepEqual(reader.envelope(), real);
+  assert.equal(reader.resultObserved(), true);
+});
+
+test("an empty-string response still counts as an observed result (AGY's print-timeout envelope)", () => {
+  const reader = readAgyStream(JSON.stringify({ event: "result", result: { conversation_id: CONV, status: "ERROR", response: "" } }));
+  assert.equal(reader.resultObserved(), true);
+});
+
+test("a metadata-only SUCCESS result is not reported as a successful turn", async () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "meta-only-"));
+  try {
+    initGitRepo(repo);
+    const stdout = JSON.stringify({ event: "result", result: { conversation_id: CONV, status: "SUCCESS" } });
+    const result = await runGeminiTurn(repo, { prompt: "p", write: false, engine: "agy" }, {
+      runCommandFn: stubRun({ stdout }),
+      detectEngineFn: agyEngine("1.5.16")
+    });
+    assert.ok(result.status !== 0 || result.failure, `reported success with no answer: status=${result.status}`);
+    assert.ok(!result.finalMessage, "no answer text should be fabricated");
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("the read-only resume the refusal suggests actually runs and records the workspace", async () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "ro-resume-"));
+  try {
+    initGitRepo(repo);
+    const stdout = [
+      `{"event":"init","conversation_id":"c-r","init":{"cwd":${JSON.stringify(repo)},"permission_mode":"request-review"}}`,
+      '{"event":"result","result":{"conversation_id":"c-r","status":"SUCCESS","response":"ok"}}'
+    ].join("\n");
+    const runCommandFn = stubRun({ stdout });
+    const result = await runGeminiTurn(repo, { prompt: "p", write: false, resumeLast: true, resumeThreadId: "c-r", engine: "agy" }, {
+      runCommandFn,
+      detectEngineFn: agyEngine("1.5.16")
+    });
+    assert.equal(runCommandFn.calls.length, 1, "the suggested read-only resume must be allowed to spawn");
+    assert.equal(result.agyProtection?.initCwd, repo, "init.cwd is what later lets the binding be confirmed");
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
 });

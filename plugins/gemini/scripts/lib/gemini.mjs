@@ -721,7 +721,7 @@ export async function runGeminiTurn(cwd, options = {}, { runCommandFn = runComma
   if (engineInfo.engine === "agy") {
     if (resumeLast && write && !resumeWorkspaceVerified && !allowUnverifiedResumeWorkspace) {
       throw new Error(
-        `Refusing to resume a write-capable AGY conversation (${resumeThreadId ?? "unknown"}) without verified workspace binding to ${cwd}. Pass allowUnverifiedResumeWorkspace only if you confirmed that conversation belongs to ${cwd}.`
+        `Refusing to resume a write-capable AGY conversation (${resumeThreadId ?? "unknown"}) without verified workspace binding to ${cwd}. Start a fresh turn with --write, or resume once without --write to verify the workspace.`
       );
     }
     customizationResult = enforceAgyWorkspaceCustomizations(cwd, { allowRepoHooks });

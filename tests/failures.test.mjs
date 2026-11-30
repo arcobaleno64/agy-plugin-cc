@@ -119,6 +119,12 @@ test("classifyCliFailure identifies 429 rate limits as retryable", () => {
   assert.match(failure.nextStep, /retry/i);
 });
 
+for (const signal of ["SIGTERM", "SIGKILL"]) {
+  test(`explicit cancellation takes precedence over ${signal}`, () => {
+    assert.equal(classifyCliFailure({ cancelled: true, signal }).category, "cancelled");
+  });
+}
+
 test("classifyCliFailure identifies timeout failures", () => {
   const failure = classifyCliFailure({ error: Object.assign(new Error("spawn timed out"), { code: "ETIMEDOUT" }) });
   assert.equal(failure.category, "timeout");
