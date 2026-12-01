@@ -599,3 +599,36 @@ test("AGY policy-denied write/read errors classify as tool-permission-denied ahe
   });
   assert.equal(truncatedPolicyFlag.category, "tool-permission-denied");
 });
+
+// AGY 1.5.20: resuming an id AGY no longer has exits 1 with this line instead of
+// opening a new conversation (reproduced live; field note gi-2026-12-01-c7e1).
+// `agy conversations clean` (1.5.19) can delete threads the plugin still tracks.
+// It used to land on `unknown`, which is retryable and advises a narrower prompt;
+// neither helps, only dropping --resume does.
+test("classifyCliFailure files a vanished AGY conversation as non-retryable", () => {
+  const failure = classifyCliFailure({
+    stderr: 'error: conversation "00000000-0000-4000-8000-00000000dead" not found\n',
+    status: 1
+  });
+  assert.equal(failure.category, "conversation-not-found");
+  assert.equal(failure.retryable, false);
+  assert.match(failure.nextStep, /without --resume|fresh/i);
+});
+
+// Fence for the arm above: a missing *model* has its own category and must not
+// be pulled into the conversation one.
+test("classifyCliFailure keeps a missing model out of conversation-not-found", () => {
+  const failure = classifyCliFailure({ stderr: "ModelNotFoundError: model gemini-x not found", status: 1 });
+  assert.equal(failure.category, "model-unavailable");
+});
+
+// AGY 1.5.17 wording for an empty prepaid wallet (from its changelog; not yet
+// seen live). Account state, so durable like the AI-credits sentence.
+test("classifyCliFailure files an empty prepaid wallet as quota", () => {
+  const failure = classifyCliFailure({
+    stderr: "Your organization's prepaid balance is insufficient. Contact your administrator to add funds.",
+    status: 1
+  });
+  assert.equal(failure.category, "quota");
+  assert.equal(failure.retryable, false);
+});

@@ -14,6 +14,7 @@ export const FAILURE_CATEGORIES = new Set([
   "tool-permission-denied",
   "cancelled",
   "stale-job",
+  "conversation-not-found",
   "unknown"
 ]);
 
@@ -123,6 +124,14 @@ const DEFAULTS = {
     retryable: true,
     summary: "The job was still marked active, but its worker is gone or stale.",
     nextStep: "Inspect `/gemini:result <job-id>` if output exists, otherwise retry the command."
+  },
+  // AGY 1.5.20 refuses a --conversation id it no longer holds (exit 1) where it
+  // used to warn and open a new one. A retry resends the same id, so it cannot
+  // succeed; only dropping the resume can.
+  "conversation-not-found": {
+    retryable: false,
+    summary: "AGY no longer has the conversation this run tried to resume.",
+    nextStep: "Start a fresh task without --resume; `agy conversations clean` or AGY's own cleanup may have deleted the thread."
   },
   unknown: {
     retryable: true,
@@ -483,13 +492,18 @@ export function classifyCliFailure(input = {}) {
   // at once with "Your AI credits balance is too low to continue." That sentence
   // has no quota, 429 or reset duration, so none of the arms above or below saw it.
   if (
-    /spend(ing)? cap|billing account|monthly (spend|quota|limit)|per.?day|daily (quota|limit)|exceeded your (monthly|daily)|credits balance is too low/i.test(structuredText) ||
+    /spend(ing)? cap|billing account|monthly (spend|quota|limit)|per.?day|daily (quota|limit)|exceeded your (monthly|daily)|credits balance is too low|prepaid (balance|wallet)/i.test(structuredText) ||
     /resets? in\s+\d+\s*(?:h(?:ours?|rs?)?|d(?:ays?)?)(?![a-z])/i.test(structuredText)
   ) {
     return normalizeFailure("quota", data);
   }
   if (/\b429\b|too many requests|rate.?limit|quota|RESOURCE_EXHAUSTED/i.test(structuredText)) {
     return normalizeFailure("rate-limit", data);
+  }
+  // AGY 1.5.20: `error: conversation "<id>" not found`. Quoted-id shape only, so
+  // the model arm below keeps `model ... not found`.
+  if (/conversation\s+"[^"]*"\s+not found/i.test(structuredText)) {
+    return normalizeFailure("conversation-not-found", data);
   }
   // AGY words a bad model as `invalid model selection (--model "x"): model x is
   // not recognized as a known model or custom model in settings` (live 1.1.10).
