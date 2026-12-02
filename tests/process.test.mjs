@@ -805,10 +805,25 @@ test("runCommandStreaming enforces timeout with ETIMEDOUT while preserving alrea
   assert.match(result.stdout, /line-1/);
 });
 
+function isPidRunningNonZombie(pid) {
+  if (!isPidAlive(pid)) {
+    return false;
+  }
+  if (process.platform === "win32") {
+    return true;
+  }
+  const ps = runCommand("ps", ["-o", "stat=", "-p", String(pid)]);
+  if (ps.error || ps.status !== 0) {
+    return false;
+  }
+  const stat = String(ps.stdout ?? "").trim();
+  return stat.length > 0 && !stat.startsWith("Z");
+}
+
 test("runCommandStreaming terminates descendant holding inherited stdio on timeout", async (t) => {
   let grandchildPid = null;
   t.after(() => {
-    if (Number.isFinite(grandchildPid) && isPidAlive(grandchildPid)) {
+    if (Number.isFinite(grandchildPid) && isPidRunningNonZombie(grandchildPid)) {
       try { process.kill(grandchildPid, "SIGKILL"); } catch {}
     }
   });
@@ -834,8 +849,8 @@ test("runCommandStreaming terminates descendant holding inherited stdio on timeo
   assert.equal(result.error?.code, "ETIMEDOUT");
   assert.ok(elapsedMs < 10_000, `expected bounded cleanup, took ${elapsedMs}ms`);
   assert.ok(Number.isFinite(grandchildPid), `expected grandchild pid in stdout, got: ${result.stdout}`);
-  await waitFor(() => !isPidAlive(grandchildPid), 5000);
-  assert.equal(isPidAlive(grandchildPid), false, "descendant holding inherited stdio should be terminated");
+  await waitFor(() => !isPidRunningNonZombie(grandchildPid), 5000);
+  assert.equal(isPidRunningNonZombie(grandchildPid), false, "descendant holding inherited stdio should be terminated");
 });
 
 test("runCommandStreaming kills reparented SIGTERM-ignoring POSIX descendants on escalation", {
@@ -843,7 +858,7 @@ test("runCommandStreaming kills reparented SIGTERM-ignoring POSIX descendants on
 }, async (t) => {
   let grandchildPid = null;
   t.after(() => {
-    if (Number.isFinite(grandchildPid) && isPidAlive(grandchildPid)) {
+    if (Number.isFinite(grandchildPid) && isPidRunningNonZombie(grandchildPid)) {
       try { process.kill(grandchildPid, "SIGKILL"); } catch {}
     }
   });
@@ -866,8 +881,8 @@ test("runCommandStreaming kills reparented SIGTERM-ignoring POSIX descendants on
 
   assert.equal(result.error?.code, "ETIMEDOUT");
   assert.ok(Number.isFinite(grandchildPid), `expected grandchild pid in stdout, got: ${result.stdout}`);
-  await waitFor(() => !isPidAlive(grandchildPid), 5000);
-  assert.equal(isPidAlive(grandchildPid), false, "reparented SIGTERM-ignoring descendant should be SIGKILLed");
+  await waitFor(() => !isPidRunningNonZombie(grandchildPid), 5000);
+  assert.equal(isPidRunningNonZombie(grandchildPid), false, "reparented SIGTERM-ignoring descendant should be SIGKILLed");
 });
 
 test("runCommandStreaming kills reparented SIGTERM-ignoring POSIX descendants even with ignored stdio", {
@@ -875,7 +890,7 @@ test("runCommandStreaming kills reparented SIGTERM-ignoring POSIX descendants ev
 }, async (t) => {
   let grandchildPid = null;
   t.after(() => {
-    if (Number.isFinite(grandchildPid) && isPidAlive(grandchildPid)) {
+    if (Number.isFinite(grandchildPid) && isPidRunningNonZombie(grandchildPid)) {
       try { process.kill(grandchildPid, "SIGKILL"); } catch {}
     }
   });
@@ -899,8 +914,8 @@ test("runCommandStreaming kills reparented SIGTERM-ignoring POSIX descendants ev
 
   assert.equal(result.error?.code, "ETIMEDOUT");
   assert.ok(Number.isFinite(grandchildPid), `expected grandchild pid in stdout, got: ${result.stdout}`);
-  await waitFor(() => !isPidAlive(grandchildPid), 5000);
-  assert.equal(isPidAlive(grandchildPid), false, "descendant with stdio:ignore should be terminated");
+  await waitFor(() => !isPidRunningNonZombie(grandchildPid), 5000);
+  assert.equal(isPidRunningNonZombie(grandchildPid), false, "descendant with stdio:ignore should be terminated");
 });
 
 test("runCommandStreaming enforces maxBuffer with ENOBUFS", async () => {
