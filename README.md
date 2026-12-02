@@ -478,8 +478,9 @@ does what the plugin asks of it stays supported however old it is.
 MINOR releases without a breaking change, and the AGY integration no longer needs
 per-version gates. The second is now true: the seven `supportsAgy*` gates are
 gone, replaced by one floor checked once in `detectEngine`, and no path branches
-on the AGY version after that. The first is not: the breaking change that removed
-them is the unreleased 0.25.0, so the count starts again from there.
+on the AGY version after that. The first is not yet: the breaking change that
+removed them shipped in 0.25.0, and 0.26.0 is the first non-breaking MINOR
+release toward the count of three.
 
 ---
 

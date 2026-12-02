@@ -1,11 +1,12 @@
 # Changelog
 
-## 0.26.0 - Unreleased
+## 0.26.0 - 2026-12-02
 
 - **Added live `stream-json` progress reporting for AGY turns and reviews (`runCommandStreaming` + `finished_reason` handling).**
-  - Extracted shared `prepareSpawn` and added async `runCommandStreaming` in `plugins/gemini/scripts/lib/process.mjs` with `StringDecoder` UTF-8 line splitting, trailing-line flush on `close`, `stdin` `EPIPE` protection, `maxBuffer` (`ENOBUFS`), and `timeout` (`ETIMEDOUT` + `SIGTERM`/`SIGKILL` grace) while keeping synchronous `runCommand` unchanged.
-  - Added `{ onProgress }` support to `createAgyStreamReader` in `plugins/gemini/scripts/lib/agy-stream.mjs`, mapping live `init` (`threadId`), deduplicated sanitized tool updates (`read_file`/`view_file`/`grep_search`/`find_by_name`/`list_dir`/`search_web`/`read_url_content` → `investigating`, file edits → `editing`, `run_command` → `verifying`/`running`, keeping only file basenames and omitting search queries), non-empty `text_delta` response start (`finalizing`), tool `ERROR` notices, and `result` completion into `/gemini:status` and job logs.
+  - Extracted shared `prepareSpawn` and added async `runCommandStreaming` in `plugins/gemini/scripts/lib/process.mjs` with `StringDecoder` UTF-8 line splitting, trailing-line flush on `close`, `stdin` `EPIPE` protection, `maxBuffer` (`ENOBUFS`), `timeout` (`ETIMEDOUT`), and descendant process-tree termination on timeout/overflow while keeping synchronous `runCommand` unchanged.
+  - Added `{ onProgress }` support to `createAgyStreamReader` in `plugins/gemini/scripts/lib/agy-stream.mjs`, mapping live `init` (`threadId`), deduplicated sanitized tool updates (`read_file`/`view_file`/`grep_search`/`find_by_name`/`list_dir`/`search_web`/`read_url_content` → `investigating`, file edits → `editing`, `run_command` → `verifying`/`running` using generic `"Running verification command"` / `"Running command"` labels without raw shell arguments, keeping only file basenames and omitting search queries), non-empty `text_delta` response start (`finalizing`), tool `ERROR` notices, and `result` completion into `/gemini:status` and job logs.
   - Wired `executeEngineCommand` into `runGeminiTurn` and `runGeminiReview` (`plugins/gemini/scripts/lib/gemini.mjs`) with full backward compatibility for `{ runCommandFn }` test doubles, and updated `resolveAgyStructuredResult` to treat AGY `result.finished_reason` values `print_timeout` and `interrupted` as partial/incomplete (`timeout` and `cancelled` failures, refusing incomplete `structured_output`).
+  - Verified live on AGY `1.5.21` (2026-12-02) with `task --background` (`gemini-4-neon`, `--effort low`): `/gemini:status` streamed live `starting` → `running` → `investigating` (with `conversation_id` and `Reading package.json.`, zero host path leakage) → `finalizing` → `done`.
 
 - **Adopted `--json-schema` (`schemas/review-output.schema.json`) and `structured_output` on AGY reviews.**
   - `buildCliArgs` (`plugins/gemini/scripts/lib/engine.mjs`) now accepts
