@@ -25,7 +25,7 @@ It keeps both engine paths, exposes Claude Code-native `/gemini:*` commands, and
 | Requirement | Notes |
 |---|---|
 | Node.js ≥ 18 | No dependencies; standard library only. |
-| **One of** Gemini CLI ≥ 0.40 **or** AGY ≥ 1.0.3 | AGY ≥ 1.1.2 recommended. |
+| **One of** Gemini CLI ≥ 0.40 **or** AGY ≥ 1.1.12 | AGY ≥ 1.1.12 is enforced at engine detection; run `agy update` if older. |
 | Authentication | Run `gemini` or `agy` once interactively. Each engine authenticates independently. |
 
 Gemini CLI needs a Standard/Enterprise account or an API key — Google ended consumer access on 2026-06-18. **AGY is the practical default.**
@@ -66,9 +66,9 @@ All commands: `review`, `adversarial-review`, `rescue`, `transfer`, `setup`, `st
 
 ## What it sends, and where
 
-The plugin **operates no service of its own** — no HTTP requests, no telemetry, no analytics, no update check, no third-party dependency.
+The plugin **operates no remote service or raw API reverse-proxy of its own** — no HTTP requests, no telemetry, no analytics, no update check, no third-party dependency, and no reading of Antigravity authentication credentials.
 
-Data leaves your machine on exactly one path: the plugin spawns **the Gemini CLI or AGY binary you installed**, and that binary sends the prompt to Google. What happens next is governed by Google's terms for your plan tier.
+Data leaves your machine on exactly one path: the plugin spawns **the unmodified local Gemini CLI or `agy` binary you installed** (using `agy`'s official headless print mode with `stdin` prompt delivery and `stream-json` output collection), and that binary sends the prompt to Google. What happens next is governed by Google's terms for your plan tier.
 
 | Command | What is assembled | Redaction |
 |---|---|---|

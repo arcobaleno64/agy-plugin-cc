@@ -34,22 +34,22 @@ or Antigravity CLI (`agy`) binary you installed**, and that binary sends your
 prompt to Google. The plugin is the thing that assembles the prompt; Google's CLI
 is the thing that transmits it.
 
-Transport is argv or stdin on a child process. A bare command name is first
-resolved to an absolute executable — or, for an npm shim, to the entry script its
-package names — and spawned with `shell: false`; on Windows a name that
-resolution cannot identify falls back to a shell command line, which is the only
-path where a shell is involved.
+Every prompt, on both engines, travels on child-process `stdin` (`input` on
+`spawnSync`) and never enters `argv` (`buildCliArgs`, `scripts/lib/engine.mjs`;
+`scripts/lib/gemini.mjs`). AGY below 1.1.12 is refused at engine detection
+(`AGY_MINIMUM_VERSION`, `scripts/lib/engine.mjs`), so the historical `< 1.1.2`
+positional prompt fallback no longer exists; the optional zero-turn login probe
+(`probeAgyLogin`, `scripts/lib/gemini.mjs`) passes only the fixed literal `-p /quota`.
 
-Prompts are almost never on that path. Gemini and AGY 1.1.2 or newer take them on
-stdin, so on those the prompt is not in argv at all. What remains is AGY below
-1.1.2, which takes the prompt positionally: if resolution also fails for that
-spawn, the prompt reaches a `cmd.exe` command line. It is quoted for MSVCRT argv
-rules (`quoteForWindowsShell`, `scripts/lib/process.mjs`) and screened for NUL
-bytes and length (`assertAgyPromptSafe`, `scripts/lib/engine.mjs`) — but that
-function is not a `cmd.exe` escaper and does not claim to be, and the screen does
-not look for shell metacharacters. The combination is narrow: an AGY older than
-1.1.2, on Windows, with the command resolving through a shim that cannot be
-identified. Upgrading AGY to 1.1.2 or newer removes it entirely.
+On Windows, `agy` must resolve to an absolute `.exe` (`resolveAgyExecutablePath`,
+`scripts/lib/engine.mjs`) and is always spawned with `shell: false`. A bare
+command name such as `gemini` is first resolved to an absolute executable — or,
+for an npm shim, to the entry script its package names — and spawned with
+`shell: false` (`resolveSpawnTarget`, `scripts/lib/process.mjs`). Only a bare
+name that resolution cannot identify falls back to a shell command line, where
+only validated flags (e.g. model IDs constrained by `SAFE_MODEL_ID` in
+`scripts/lib/engine.mjs`, quoted via `quoteForWindowsShell` in
+`scripts/lib/process.mjs`) enter `argv` while the prompt remains on `stdin`.
 
 See [`SECURITY.md`](SECURITY.md) for the process-boundary details.
 
@@ -136,9 +136,11 @@ outside it — all locally, none transmitted:
 | `~/.gemini/antigravity-cli/brain/` or `~/.antigravity-cli/brain/` | AGY's own conversation transcript for the run it just started | **Narrowed in 0.25.0.** It is no longer a version fallback — every supported AGY answers in a JSON envelope. It is read in exactly one case: AGY was killed before it printed anything, so the turn ran and was billed and its output survives nowhere else (`scripts/lib/agy-transcript.mjs`, `scripts/lib/gemini.mjs`). A run that prints its envelope never reads it. |
 | Your OS keychain, two fixed entries only | **Whether** `gemini-cli-api-key/default-api-key` or `gemini-cli-oauth/main-account` exists — never the stored value | Gemini CLI 0.53.1 keeps credentials there, so without this check a user who authenticated through the CLI is read as unauthenticated and `auto` routes past a working gemini (`scripts/lib/gemini-auth.mjs`) |
 
-The token value itself is never logged, copied, or transmitted. `GEMINI_API_KEY`
-and `GOOGLE_API_KEY` are checked for presence only; their values are never read
-into a prompt.
+Antigravity (`agy`) authentication credentials and keyring entries are never read
+at all (`getAgyLoginStatus`, `scripts/lib/gemini.mjs`). On the Gemini CLI side,
+the token value itself is never logged, copied, or transmitted, and
+`GEMINI_API_KEY` and `GOOGLE_API_KEY` are checked for presence only; their values
+are never read into a prompt.
 
 ### The keychain check, in detail
 
