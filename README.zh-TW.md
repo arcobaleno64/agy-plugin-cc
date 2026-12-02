@@ -6,7 +6,7 @@
 
 本外掛移植自 [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc)（Apache-2.0），在保留熟悉的斜線命令與背景工作模型之同時，將行為調適至 Gemini/AGY 能力並記錄刻意之差異。
 
-> **獨立專案。** `agy-plugin-cc` 由社群維護，**與 Google LLC 及 Anthropic 均無隸屬、背書或贊助關係**。「Gemini」與「Antigravity」為 Google LLC 的商標，「Claude」為 Anthropic 的商標，此處僅用於指稱本外掛所驅動的工具。這些工具需由你自行安裝與認證，送交其處理的內容適用各該工具自身的條款。
+> **獨立專案。** `agy-plugin-cc` 由社群維護，**與 Google LLC 及 Anthropic 均無隸屬、背書或贊助關係**。「Gemini」與「Antigravity」為 Google LLC 的商標，「Claude」為 Anthropic 的商標，此處僅用於指稱本外掛所驅動的工具。這些工具需由你自行安裝與認證，送交其處理的內容適用各該工具自身的條款。`agy-plugin-cc` 不含任何遠端服務或裸 API 反代邏輯，亦不讀取任何 Antigravity 認證憑證；任務與審查委派皆以子行程啟動使用者本機原版 `agy` 之官方 headless print mode（stdin 傳遞提示詞、`stream-json` 收取結果）執行。
 
 ## 相關專案
 
@@ -357,7 +357,7 @@ AGY 請用 `/gemini:setup --engine agy` 驗證所選引擎；auto／Gemini 請�
 - **Git process 邊界**：repository-derived ref 一律以 literal argv 與 `shell:false` 傳給 Git（Windows 亦同）；Git helper 不繼承 `.cmd` wrapper fallback。此處與上游 Codex 外掛 [v1.0.6 移除 Git shell expansion](https://github.com/openai/codex-plugin-cc/releases/tag/v1.0.6) 的 hardening 方向一致。
 - **DEP0190 警告屬無害**：於 Windows 上可能見到 `(node:NNN) [DEP0190] DeprecationWarning: Passing args to a child process with shell option true can lead to security vulnerabilities, as the arguments are not escaped, only concatenated.`。此處**可安心忽略**——該 deprecation 針對的是在 `shell: true` 下把*提示內容*放入 argv，但本外掛的 gemini 引擎從不如此：提示走 stdin，僅受控旗標進入 argv（且各自驗證，如 model id 須符合 `^[A-Za-z0-9][A-Za-z0-9._-]*$`）。此警告是 Node 對該通用模式的提醒，並非本程式路徑中的實際注入點。
 - **未啟用 AGY sandbox**：AGY 1.1.10 在 `--sandbox` 下加入 `.git` 規則，但該旗標不是 filesystem path boundary，本外掛刻意從不傳入。因此 review 與委派任務不會從該模式取得 `.git` 保護。
-- **憑證處理**：`~/.gemini/oauth_creds.json` 之 OAuth 憑證僅用於 `getGeminiLoginStatus()` 檢查 token 是否過期；本外掛從不記錄、複製或傳輸之。
+- **憑證處理**：本外掛絕不讀取 Antigravity（`agy`）認證憑證；`gemini` 引擎側僅透過 `getGeminiLoginStatus()` 讀取 `~/.gemini/oauth_creds.json` 之過期時間戳，並僅檢查兩筆固定 `gemini-cli-*` 作業系統 keychain 項目是否存在，從不讀取、記錄、複製或傳輸任何憑證機密值。
 - **`.gitignore`**：transfer 快照的 `gitDiff` 欄位裝的是完整未提交 diff，因此 `/gemini:transfer` 在建立目錄時會寫入內容為 `*` 的 `.omc/.gitignore`——快照在**你的**版本庫裡就被排除，不只在本專案內。v0.19.0 之前該排除僅存在於本專案自己的 `.gitignore`，在其他版本庫只是「未追蹤」而非「已忽略」，`git add -A` 會一併提交。已存在的 `.omc/.gitignore` 不會被覆寫。工作狀態與日誌則完全不在版本庫內——詳見 [運作原理](#運作原理)。
 
 **送出哪些資料、保留在何處、讀取了什麼**——包含唯一一條不需明確命令即會傳輸的路徑——記載於 [`PRIVACY.md`](PRIVACY.md)（英文）。
@@ -390,7 +390,6 @@ Claude Code
             ├─ buildCliArgs()        → 依版本組合引數
             ├─ runCommand()          → spawnSync
             │    input: prompt       ← Gemini + AGY ≥1.1.2
-            │    argv: prompt        ← 舊版／未知版 AGY（24K 上限）
             └─ renderTaskResult()   → Markdown 輸出至 Claude
 ```
 
