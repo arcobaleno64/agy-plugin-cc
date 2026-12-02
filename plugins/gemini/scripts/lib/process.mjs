@@ -317,8 +317,12 @@ export function runCommand(command, args = [], options = {}) {
   };
 }
 
-function collectPosixDescendantPids(rootPid) {
-  if (process.platform === "win32" || !Number.isFinite(rootPid)) {
+function collectPosixDescendantPids(rootPids) {
+  if (process.platform === "win32") {
+    return [];
+  }
+  const roots = (Array.isArray(rootPids) ? rootPids : [rootPids]).filter((pid) => Number.isFinite(pid));
+  if (roots.length === 0) {
     return [];
   }
   const listing = runCommand("ps", ["-eo", "pid=,ppid="]);
@@ -344,7 +348,7 @@ function collectPosixDescendantPids(rootPid) {
     children.push(pid);
   }
   const descendants = [];
-  const visited = new Set([rootPid]);
+  const visited = new Set(roots);
   function visit(parentPid) {
     for (const childPid of byParent.get(parentPid) ?? []) {
       if (visited.has(childPid)) {
@@ -355,7 +359,9 @@ function collectPosixDescendantPids(rootPid) {
       descendants.push(childPid);
     }
   }
-  visit(rootPid);
+  for (const rootPid of roots) {
+    visit(rootPid);
+  }
   return descendants;
 }
 
@@ -431,6 +437,8 @@ export function runCommandStreaming(command, args = [], options = {}) {
     }
 
     let posixDescendants = [];
+    let escalationDone = false;
+    let pendingClose = null;
     const killChild = () => {
       if (killing || settled) {
         return;
@@ -480,8 +488,8 @@ export function runCommandStreaming(command, args = [], options = {}) {
           }
         } else {
           const remainingDescendants = new Set([
+            ...collectPosixDescendantPids([child.pid, ...posixDescendants]),
             ...posixDescendants,
-            ...collectPosixDescendantPids(child.pid),
           ]);
           for (const descPid of remainingDescendants) {
             try {
@@ -501,9 +509,12 @@ export function runCommandStreaming(command, args = [], options = {}) {
         try {
           child.stderr?.destroy();
         } catch {}
-        finish(child.exitCode, child.signalCode ?? "SIGKILL");
+        escalationDone = true;
+        finish(
+          pendingClose ? pendingClose.code : child.exitCode,
+          pendingClose ? pendingClose.signal : (child.signalCode ?? "SIGKILL")
+        );
       }, killGraceMs);
-      killTimer.unref?.();
     };
 
     const finish = (code, signal) => {
@@ -611,6 +622,15 @@ export function runCommandStreaming(command, args = [], options = {}) {
     });
 
     child.on("close", (code, signal) => {
+      if (
+        killing &&
+        !escalationDone &&
+        process.platform !== "win32" &&
+        posixDescendants.some((descPid) => isPidAlive(descPid))
+      ) {
+        pendingClose = { code, signal };
+        return;
+      }
       finish(code, signal);
     });
   });
