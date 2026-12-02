@@ -2,6 +2,55 @@
 
 ## 0.26.0 - Unreleased
 
+- **Added live `stream-json` progress reporting for AGY turns and reviews (`runCommandStreaming` + `finished_reason` handling).**
+  - Extracted shared `prepareSpawn` and added async `runCommandStreaming` in `plugins/gemini/scripts/lib/process.mjs` with `StringDecoder` UTF-8 line splitting, trailing-line flush on `close`, `stdin` `EPIPE` protection, `maxBuffer` (`ENOBUFS`), and `timeout` (`ETIMEDOUT` + `SIGTERM`/`SIGKILL` grace) while keeping synchronous `runCommand` unchanged.
+  - Added `{ onProgress }` support to `createAgyStreamReader` in `plugins/gemini/scripts/lib/agy-stream.mjs`, mapping live `init` (`threadId`), deduplicated sanitized tool updates (`read_file`/`view_file`/`grep_search`/`find_by_name`/`list_dir`/`search_web`/`read_url_content` → `investigating`, file edits → `editing`, `run_command` → `verifying`/`running`, keeping only file basenames and omitting search queries), non-empty `text_delta` response start (`finalizing`), tool `ERROR` notices, and `result` completion into `/gemini:status` and job logs.
+  - Wired `executeEngineCommand` into `runGeminiTurn` and `runGeminiReview` (`plugins/gemini/scripts/lib/gemini.mjs`) with full backward compatibility for `{ runCommandFn }` test doubles, and updated `resolveAgyStructuredResult` to treat AGY `result.finished_reason` values `print_timeout` and `interrupted` as partial/incomplete (`timeout` and `cancelled` failures, refusing incomplete `structured_output`).
+
+- **Adopted `--json-schema` (`schemas/review-output.schema.json`) and `structured_output` on AGY reviews.**
+  - `buildCliArgs` (`plugins/gemini/scripts/lib/engine.mjs`) now accepts
+    `jsonSchemaFile` on AGY (validating it as a non-empty absolute path without
+    NUL bytes and emitting `--json-schema <path>` ahead of `--print-timeout`),
+    leaving `task`/`rescue` turns and the `gemini` engine untouched.
+  - `runGeminiReview` (`plugins/gemini/scripts/lib/gemini.mjs`) defaults
+    `jsonSchemaFile` to `DEFAULT_REVIEW_SCHEMA` (`plugins/gemini/schemas/review-output.schema.json`)
+    and `executeReviewRun` (`plugins/gemini/scripts/gemini-companion.mjs`) wires
+    exported `REVIEW_SCHEMA` across both isolated `review-diff` and `--deep`
+    spawns.
+  - `agy-stream.mjs` and `resolveAgyStructuredResult` (`gemini.mjs`) recognize
+    plain-object `result.structured_output` on uninterrupted `SUCCESS` envelopes
+    and prefer it directly as `reviewJson` before falling back to
+    `tryParseJsonFromText` on `response` or salvaged deltas; `failures.mjs`
+    classifies AGY's `invalid --json-schema` startup rejection (`exit 1`,
+    0 turns, empty stdout) as non-retryable `invalid-json` with the stderr
+    line preserved in `detail`.
+  - Verified live on AGY `1.5.21` (2026-12-02) across both non-`--deep`
+    (`isolatedCwd` + `--settings` `review-diff`, `12.2s`, `status: "SUCCESS"`)
+    and `--deep` (`--add-dir` + `--settings` `read-only` multi-step `read_file`
+    + `finish`, `21.1s`, `status: "SUCCESS"`), both returning schema-validated
+    `result.structured_output`.
+
+- **Unlocked `--effort xhigh` and `--model` + `--effort` pairing for AGY.**
+  - Added `xhigh` to `AGY_EFFORT_LEVELS` in `plugins/gemini/scripts/lib/engine.mjs`
+    (`low`, `medium`, `high`, `xhigh`), keeping `none`, `minimal`, and `max`
+    out of AGY's accepted set (`max` only applies to custom/API-key models).
+  - Removed the pre-spawn `--model` + `--effort` mutual-exclusivity checks in
+    `buildCliArgs` (`engine.mjs`), `prepareEngineSelection`
+    (`gemini-companion.mjs`), and `buildTransferSnapshot`
+    (`transfer-context.mjs`) so base model names introduced in AGY `1.3.4+`
+    (such as `gemini-4-neon`, `gemini-4-carbon`, and `claude-opus-5-5`) can be
+    paired with `--effort`—including `Orchestrator` setups where bare `--effort`
+    fails against the persisted Orchestrator model.
+  - Verified live on AGY `1.5.21` (2026-12-02): `--model gemini-4-neon --effort xhigh`
+    passed end-to-end piped-stdin `stream-json` execution (`status: "SUCCESS"`,
+    `response: "OK\n"`, `thinking_tokens: 64`) and zero-turn `-p "/model"` probes
+    across base models and matching suffixed pairs; incompatible combinations
+    (`gemini-4-carbon` + `xhigh`, conflicting suffixes, and Orchestrator +
+    `--effort`) fail immediately at `num_turns: 0` (`exit 1`) with an
+    `invalid model selection` `ERROR` envelope that `classifyCliFailure` already
+    classifies as non-retryable `model-unavailable` with AGY's diagnostic in
+    `detail`.
+
 - **Recorded the AGY 1.5.18 model listing.** `agy models` now returns 27 ids:
   the Gemini 4 families (Neon, Hydrogen, Carbon, Argon) and three Orchestrator
   ids are new; Gemini 3.7 Flash, 3.6 Flash and 3.1 Pro are gone; the Claude 4.6

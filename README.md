@@ -183,8 +183,8 @@ Delegates a task to Gemini. Reads from stdin if no prompt is given.
 | `--resume-last` | Continue the most recent Gemini session. **Refused with `--write` on the gemini engine**: `gemini --resume` accepts only `latest` or an index, so it cannot name a conversation, and the run it continues may belong to another project — which would receive the edits. Use `--engine agy` (which pins by id), or resume without `--write`. |
 | `--fresh` | Force a new Gemini session, ignoring any resumable thread |
 | `--engine <gemini\|agy\|auto>` | Override engine selection |
-| `--model <alias\|id>` | Model override. Gemini resolves its aliases; AGY 1.1.10+ requires an exact model ID from `agy models`. AGY model selection cannot be combined with `--effort` or a dual-engine (`--engines gemini,agy`) review. |
-| `--effort <low\|medium\|high\|xhigh>` | Gemini maps effort to a model; AGY 1.1.10+ forwards `low`, `medium`, or `high` as native reasoning effort when no AGY model is selected. |
+| `--model <alias\|id>` | Model override. Gemini resolves its aliases; AGY accepts exact model IDs from `agy models` or base model names (AGY 1.3.4+, combinable with compatible `--effort`). `--model` is unavailable for dual-engine (`--engines gemini,agy`) reviews. |
+| `--effort <low\|medium\|high\|xhigh>` | Gemini maps effort to a model; AGY forwards `low`, `medium`, `high`, or `xhigh` (`xhigh` requires a supporting AGY 1.5+ model family) as native reasoning effort, alone or paired with a compatible AGY `--model`. |
 
 ### `/gemini:transfer [instructions...]`
 
@@ -193,8 +193,8 @@ Exports current workspace context (git diff, status, instructions) and generates
 | Flag | Description |
 |---|---|
 | `--engine <gemini\|agy\|auto>` | Which handoff commands to print. `auto` (default) prints both |
-| `--model <id>` | Model override carried into the generated command. AGY requires an exact ID from `agy models` |
-| `--effort <low\|medium\|high\|xhigh>` | Reasoning effort carried into the generated AGY command. Cannot be combined with `--model`. **AGY accepts only `low`, `medium`, `high`** — `xhigh` produces a command AGY rejects. The generated **gemini** command carries no effort flag at all |
+| `--model <id>` | Model override carried into the generated command. AGY accepts exact IDs from `agy models` or base model names (AGY 1.3.4+) |
+| `--effort <low\|medium\|high\|xhigh>` | Reasoning effort carried into the generated AGY command (`low`, `medium`, `high`, or `xhigh`; `xhigh` requires a supporting AGY 1.5+ model family, combinable with compatible AGY `--model`). The generated **gemini** command carries no effort flag at all |
 
 ### `/gemini:review`
 
@@ -208,7 +208,7 @@ Runs a standard, pragmatic review over the current working tree or branch diff �
 | `--scope <auto\|working-tree\|branch>` | Diff scope |
 | `--engine <gemini\|agy\|auto>` | Override engine |
 | `--model <alias\|id>` | Model override |
-| `--effort <level>` | Model selection on Gemini; native reasoning effort on AGY 1.1.10+ (`low`, `medium`, `high`) when no AGY model is selected |
+| `--effort <level>` | Model selection on Gemini; native reasoning effort on AGY (`low`, `medium`, `high`, or `xhigh` on supporting AGY 1.5+ models), alone or paired with a compatible `--model` |
 | `--engines gemini,agy` | Run both engines concurrently as independent blind reviews. Mutually exclusive with `--engine`, and cannot be combined with an AGY model selection |
 
 ### `/gemini:adversarial-review [focus]`
@@ -222,7 +222,7 @@ Runs an adversarial review over the current working tree or branch diff.
 | `--scope <auto\|working-tree\|branch>` | Diff scope |
 | `--engine <gemini\|agy\|auto>` | Override engine |
 | `--model <alias\|id>` | Model override |
-| `--effort <level>` | Model selection on Gemini; native reasoning effort on AGY 1.1.10+ (`low`, `medium`, `high`) when no AGY model is selected |
+| `--effort <level>` | Model selection on Gemini; native reasoning effort on AGY (`low`, `medium`, `high`, or `xhigh` on supporting AGY 1.5+ models), alone or paired with a compatible `--model` |
 
 ### `/gemini:setup`
 
@@ -327,7 +327,7 @@ When enabled and the review returns `needs-attention`, Claude Code is blocked fr
 - **CLI probe snapshot.** The alias table was last re-verified 2026-08-05 against the live Gemini API model listing; all six ids it uses resolved. Google can retire preview ids at any time. If an alias stops resolving, override it with `--model <exact-id>` — any value that is not a known alias is passed through to the CLI unchanged.
 - **Gemini 3.5 availability has changed.** The 2026-06-02 probe returned `404 ModelNotFound` for both `gemini-3.5-flash` and `gemini-3.5-pro`. As of 2026-08-05 `gemini-3.5-flash` is GA and `gemini-3.5-pro` is still absent. Unknown or unavailable model IDs degrade gracefully to the GA fallback.
 - **Graceful model fallback.** If a requested model id is not found on your gemini CLI (preview/retired id, or a CLI-version mismatch), the plugin retries the run **once on the GA fallback `gemini-2.5-flash`** and prints a clear note — so a stale id degrades gracefully instead of hard-failing.
-- **AGY 1.1.10+ model and reasoning selection.** Use either `--model <exact-id>` from `agy models` or native `--effort <low|medium|high>`; the options are mutually exclusive. AGY model IDs are not Gemini aliases, and `--model` is unavailable for a dual-engine review because model IDs are engine-specific.
+- **AGY model and reasoning selection.** Pass an exact ID from `agy models` or a base model name (AGY 1.3.4+) via `--model`, and/or native `--effort <low|medium|high|xhigh>` (`xhigh` requires a supporting AGY 1.5+ model family). Compatible `(model, effort)` pairs may be combined, while AGY rejects incompatible pairs at runtime (`model-unavailable`). AGY model IDs are not Gemini aliases, `none`/`minimal` effort tiers remain Gemini-only, and `--model` is unavailable for a dual-engine review because model IDs are engine-specific.
 
 ---
 
@@ -342,9 +342,9 @@ Override via `--engine` flag or the `GEMINI_ENGINE` environment variable.
 
 > **Gemini counts as available only when it has a credential the CLI would actually use.** That means `GEMINI_API_KEY`/`GOOGLE_API_KEY`, `~/.gemini/oauth_creds.json`, or the two entries Gemini CLI 0.53.1 keeps in your OS keychain (`gemini-cli-api-key/default-api-key`, `gemini-cli-oauth/main-account`). The keychain is checked for **existence only** — never the stored value — and the probe can be switched off with `GEMINI_COMPANION_DISABLE_KEYCHAIN=1`, at the cost of `auto` skipping a gemini whose credential it can no longer see. See [`PRIVACY.md`](PRIVACY.md). One case is deliberately not detected: where no keychain is available the CLI falls back to an encrypted file shared by every service, and its presence cannot distinguish a gemini credential from an unrelated token, so it is not guessed at — use `--engine gemini` there.
 
-> **AGY 1.1.10+ selection:** use either `--model <exact-id>` from `agy models` or `--effort <low|medium|high>`. Gemini aliases are not valid AGY model IDs, model and effort cannot be combined, and `--model` is unavailable for a dual-engine review because IDs are engine-specific. Gemini retains its separate alias and effort-to-model mapping.
+> **AGY selection:** pass an exact ID from `agy models` or a base model name (AGY 1.3.4+) via `--model`, and/or native `--effort <low|medium|high|xhigh>` (`xhigh` requires a supporting AGY 1.5+ model family). Compatible `(model, effort)` pairs may be combined, while AGY rejects incompatible pairs at runtime; Gemini aliases and `none`/`minimal` tiers are rejected for AGY, and `--model` is unavailable for a dual-engine review because IDs are engine-specific. Gemini retains its separate alias and effort-to-model mapping.
 
-> **AGY answers in a native JSON envelope.** `--output-format stream-json` returns the response, conversation ID, and a terminal status on stdout, plus the progress events that make a cut-off run legible. That envelope is the source of truth, and no brain root is required. One consequence: the reasoning-summary section is not shown for AGY results, because the envelope reports only a `thinking_tokens` count and carries no thinking text. The Gemini engine is unaffected; it takes its reasoning summary from stderr.
+> **AGY answers in a native JSON envelope.** `--output-format stream-json` streams live `init`, tool/step progress, and incremental deltas before ending with the authoritative envelope on stdout (including `finished_reason` such as `print_timeout` or `interrupted` when cut short), keeping `/gemini:status` and job logs updated mid-run without needing a brain root. AGY reviews also pass `--json-schema` (`schemas/review-output.schema.json`) and read `structured_output` directly from an uninterrupted `SUCCESS` `result` event, falling back to `response` or salvaged stream deltas if cut off. One consequence: the reasoning-summary section is not shown for AGY results, because the envelope reports only a `thinking_tokens` count and carries no thinking text. The Gemini engine is unaffected; it takes its reasoning summary from stderr.
 >
 > The on-disk transcript is still read, but for one case only and never as a version fallback: AGY killed before it printed anything. The turn ran, it was billed, and the transcript is the only surviving copy of what it produced. A run that prints its envelope never touches it. Known brain roots are `~/.gemini/antigravity-cli/brain` and `~/.antigravity-cli/brain`; if neither exists, that salvage path simply does not fire and the run reports the timeout it actually hit.
 
@@ -352,7 +352,7 @@ Override via `--engine` flag or the `GEMINI_ENGINE` environment variable.
 
 ## Security
 
-- **Stdin delivery**: every prompt, on both engines, uses Node's `spawnSync` `input` option and never enters argv. The positional path and its 24,000-character limit are gone with the AGY floor — the versions that needed them are refused at engine detection.
+- **Stdin delivery**: every prompt, on both engines, travels over child-process `stdin` (`runCommandStreaming` via Node `spawn` for live AGY turns/reviews, `runCommand` via `spawnSync` for Gemini and probes) and never enters argv. The positional path and its 24,000-character limit are gone with the AGY floor — the versions that needed them are refused at engine detection.
 - **Windows process boundary**: Gemini's npm `.cmd` shim is launched through `shell:true`, but its prompt remains on stdin and only validated flags enter argv. AGY must resolve to an absolute `.exe` and is always launched with `shell:false`.
 - **Git process boundary**: Repository-derived refs are always passed to Git as literal argv with `shell:false`, including on Windows; Git helpers never inherit the `.cmd` wrapper fallback. This aligns with the upstream Codex plugin's [v1.0.6 Git shell-expansion removal](https://github.com/openai/codex-plugin-cc/releases/tag/v1.0.6).
 - **DEP0190 warning is benign**: On Windows you may see `(node:NNN) [DEP0190] DeprecationWarning: Passing args to a child process with shell option true can lead to security vulnerabilities, as the arguments are not escaped, only concatenated.` This is **safe to ignore here** — the deprecation is about *prompt content* placed in argv under `shell: true`, but this plugin never does that for the gemini engine: the prompt travels on stdin, and only controlled flags reach argv (each validated, e.g. model ids must match `^[A-Za-z0-9][A-Za-z0-9._-]*$`). The warning is Node flagging the general pattern, not an actual injection vector in this code path.
@@ -388,7 +388,8 @@ Claude Code
        └─ gemini-companion.mjs task
             ├─ detectEngine()        → gemini | agy
             ├─ buildCliArgs()        → version-gated args
-            ├─ runCommand()          → spawnSync
+            ├─ runCommandStreaming() → spawn (live AGY stream-json)
+            │    └─ or runCommand()  → spawnSync (gemini / probes)
             │    input: prompt       ← gemini + AGY ≥1.1.2
             └─ renderTaskResult()   → Markdown output to Claude
 ```

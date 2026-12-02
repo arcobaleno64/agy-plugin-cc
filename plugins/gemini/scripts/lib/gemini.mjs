@@ -2,8 +2,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 
 import { agyMeetsFloor, AGY_VERSION_UNVERIFIED_NOTICE, buildCliArgs, detectEngine, ENGINE_ENV, formatAgyTimeout, mapEffortToModel, normalizeAgyEffort, normalizeAgyRequestedModel, normalizeRequestedModel } from "./engine.mjs";
+
+export const DEFAULT_REVIEW_SCHEMA = fileURLToPath(
+  new URL("../../schemas/review-output.schema.json", import.meta.url)
+);
+
+function isPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
 
 // The floor fails open on a version it cannot read, which is only defensible if
 // the user is told the check did not happen. Said once per run through the
@@ -17,9 +26,9 @@ function noticeUnverifiedAgy(engineInfo, onProgress) {
   onProgress?.({ message: AGY_VERSION_UNVERIFIED_NOTICE, phase: "starting", engine: engineInfo.engine });
 }
 import { classifyCliFailure } from "./failures.mjs";
-import { binaryAvailable, runCommand } from "./process.mjs";
+import { binaryAvailable, runCommand, runCommandStreaming } from "./process.mjs";
 import { resolveAgyBrainRoot, listConvDirs, recoverAgyResponse } from "./agy-transcript.mjs";
-import { readAgyStream } from "./agy-stream.mjs";
+import { createAgyStreamReader, readAgyStream } from "./agy-stream.mjs";
 import {
   buildAgySettingsPayload,
   collectWorkspaceSecretDenyRules,
@@ -233,7 +242,7 @@ function readAgyEnvelopeObject(parsed) {
   // closed once it shipped; the undocumented error contract was split out).
   // Treat anything other than SUCCESS as failure.
   if (typeof parsed.status !== "string" || !parsed.status) return null;
-  if (!("response" in parsed) && !("error" in parsed)) return null;
+  if (!("response" in parsed) && !("error" in parsed) && !isPlainObject(parsed.structured_output)) return null;
   // conversation_id is "" on the observed ERROR envelope and may be absent
   // altogether; it identifies the conversation, not the envelope.
   if (parsed.conversation_id != null && typeof parsed.conversation_id !== "string") return null;
@@ -507,6 +516,7 @@ function resolveAgyStructuredResult({ rawStdout, rawStderr, exitCode, result, en
         initPermissionMode,
         deniedTools,
         usage: null,
+        structuredOutput: null,
         text: String(recovered.response).trim(),
         // An unfinished transcript row is the same user-visible condition the
         // stream's salvaged deltas describe — text came back, completeness was
@@ -551,6 +561,7 @@ function resolveAgyStructuredResult({ rawStdout, rawStderr, exitCode, result, en
       initPermissionMode,
       deniedTools,
       usage: null,
+      structuredOutput: null,
       text: null,
       // Kept even without an envelope: the stored job is matched against its
       // thread by this id (newerMismatchForThread), so dropping it would hide a
@@ -572,7 +583,7 @@ function resolveAgyStructuredResult({ rawStdout, rawStderr, exitCode, result, en
     };
   }
 
-  const envelopeText = typeof envelope.response === "string" ? envelope.response.trim() : "";
+  const rawEnvelopeText = typeof envelope.response === "string" ? envelope.response.trim() : "";
 
   // From AGY 1.1.28 the envelope no longer says whether the turn finished. An
   // expired --print-timeout used to produce {"status":"ERROR","response":""};
@@ -585,7 +596,12 @@ function resolveAgyStructuredResult({ rawStdout, rawStderr, exitCode, result, en
   // still in progress outranks the status it printed. Anchored on "turn in
   // progress" so a finished turn whose background tasks outlived the timeout is
   // not caught by it.
-  const cutOffMidTurn = /print timeout after \S+ with turn in progress/i.test(String(rawStderr ?? ""));
+  const finishReason =
+    typeof envelope.finished_reason === "string" ? envelope.finished_reason.trim().toLowerCase() : "";
+  const timedOutByEnvelope = finishReason === "print_timeout";
+  const interruptedByEnvelope = finishReason === "interrupted";
+  const timedOutByStderr = /print timeout after \S+ with turn in progress/i.test(String(rawStderr ?? ""));
+  const cutOffMidTurn = timedOutByStderr || timedOutByEnvelope || interruptedByEnvelope;
 
   // An envelope with no response is what AGY's own print timeout produces.
   // Under stream-json the deltas already received are the only surviving copy of
@@ -594,6 +610,13 @@ function resolveAgyStructuredResult({ rawStdout, rawStderr, exitCode, result, en
   // A response from a cut-off turn is itself salvage: whatever was written, and
   // no more.
   const terminatedByProcess = Boolean(result.signal || result.error);
+  // Trust structured_output only on an uninterrupted SUCCESS envelope; a cut-off
+  // or failed run's surviving text is salvage, not a schema-certified result.
+  const structuredOutput =
+    !terminatedByProcess && !cutOffMidTurn && envelope.status === "SUCCESS" && isPlainObject(envelope.structured_output)
+      ? envelope.structured_output
+      : null;
+  const envelopeText = rawEnvelopeText || (structuredOutput ? JSON.stringify(structuredOutput) : "");
   const salvaged = envelopeText
     ? ((cutOffMidTurn || terminatedByProcess) ? envelopeText : "")
     : stream.partialText().trim();
@@ -637,6 +660,7 @@ function resolveAgyStructuredResult({ rawStdout, rawStderr, exitCode, result, en
     initPermissionMode,
     deniedTools,
     usage: envelope.usage ?? null,
+    structuredOutput,
     text,
     // What the caller needs to say "this is partial, and here is how far it
     // got" instead of "it timed out". Null when nothing was salvaged.
@@ -654,6 +678,8 @@ function resolveAgyStructuredResult({ rawStdout, rawStderr, exitCode, result, en
           error: result.error,
           stdout: rawStdout,
           stderr: rawStderr,
+          timedOut: timedOutByStderr || timedOutByEnvelope,
+          cancelled: interruptedByEnvelope,
           structuredError: [envelope.error, fallbackDeniedText].filter(Boolean).join("\n") || null,
           policyDenied: Boolean(fallbackDeniedText),
           // The same text, kept for the user rather than only for the match. It
@@ -690,12 +716,54 @@ export function resolveResumeMismatch({ resumeThreadId, threadId, engine, write 
   return `Resume landed on ${engine} conversation ${threadId}, not the tracked thread ${resumeThreadId}. ${where}. Start a fresh task instead of continuing this one.`;
 }
 
+async function executeEngineCommand({
+  engineInfo,
+  commandArgs,
+  cwd,
+  input,
+  maxBuffer,
+  timeout,
+  onProgress,
+  runCommandFn,
+  runCommandStreamingFn,
+}) {
+  const useStreaming =
+    engineInfo.engine === "agy" &&
+    (runCommandStreamingFn !== runCommandStreaming || runCommandFn === runCommand);
+
+  if (useStreaming) {
+    const reader = createAgyStreamReader({
+      onProgress: onProgress
+        ? (event) =>
+            onProgress({
+              ...event,
+              engine: engineInfo.engine,
+            })
+        : null,
+    });
+    return runCommandStreamingFn(engineInfo.binary, commandArgs, {
+      cwd,
+      input,
+      maxBuffer,
+      timeout,
+      onStdoutLine: (line) => reader.accept(stripAnsi(line)),
+    });
+  }
+
+  return runCommandFn(engineInfo.binary, commandArgs, {
+    cwd,
+    input,
+    maxBuffer,
+    timeout,
+  });
+}
+
 // The third parameter mirrors dispatchBackgroundTask's { spawnFn, detectEngineFn }
 // seam. It exists so the engine-response logic can be exercised without a real
 // binary: the Windows AGY stand-in must be an absolute .exe (CVE-2024-27980), so
 // a fixture there cannot report a chosen version, and spawn-driven tests cost
 // ~150s per suite against ~0.2s for direct calls.
-export async function runGeminiTurn(cwd, options = {}, { runCommandFn = runCommand, detectEngineFn = detectEngine } = {}) {
+export async function runGeminiTurn(cwd, options = {}, { runCommandFn = runCommand, runCommandStreamingFn = runCommandStreaming, detectEngineFn = detectEngine } = {}) {
   const {
     prompt,
     effort: requestedEffort,
@@ -797,7 +865,7 @@ export async function runGeminiTurn(cwd, options = {}, { runCommandFn = runComma
             tempCleanupFailed = true;
           }
         },
-        ({ settingsFile }) => {
+        async ({ settingsFile }) => {
         const args = buildCliArgs(engineInfo.engine, {
           prompt,
           model,
@@ -811,14 +879,19 @@ export async function runGeminiTurn(cwd, options = {}, { runCommandFn = runComma
           workspaceDir: cwd,
           settingsFile
         });
-        return runCommandFn(engineInfo.binary, args, {
+        return executeEngineCommand({
+          engineInfo,
+          commandArgs: args,
           cwd,
           input: prompt,
           maxBuffer: MAX_BUFFER,
-          timeout: spawnTimeoutMs
+          timeout: spawnTimeoutMs,
+          onProgress,
+          runCommandFn,
+          runCommandStreamingFn,
         });
       })
-    : (() => {
+    : await (async () => {
         const args = buildCliArgs(engineInfo.engine, {
           prompt,
           model,
@@ -833,11 +906,16 @@ export async function runGeminiTurn(cwd, options = {}, { runCommandFn = runComma
           // oriented by --new-project; buildCliArgs picks between them.
           workspaceDir: cwd
         });
-        return runCommandFn(engineInfo.binary, args, {
+        return executeEngineCommand({
+          engineInfo,
+          commandArgs: args,
           cwd,
           input: prompt,
           maxBuffer: MAX_BUFFER,
-          timeout: spawnTimeoutMs // hard kill — grace-later than agy's --print-timeout
+          timeout: spawnTimeoutMs, // hard kill — grace-later than agy's --print-timeout
+          onProgress,
+          runCommandFn,
+          runCommandStreamingFn,
         });
       })();
 
@@ -1020,8 +1098,8 @@ export async function runGeminiTurn(cwd, options = {}, { runCommandFn = runComma
 }
 
 // Same injection seam as runGeminiTurn; see the note there.
-export async function runGeminiReview(cwd, options = {}, { runCommandFn = runCommand, detectEngineFn = detectEngine } = {}) {
-  const { prompt, model: requestedModel, effort: requestedEffort, engine: requestedEngine, isAdversarial = true, deep = false, timeoutSeconds = null, allowRepoHooks = false, onProgress } = options;
+export async function runGeminiReview(cwd, options = {}, { runCommandFn = runCommand, runCommandStreamingFn = runCommandStreaming, detectEngineFn = detectEngine } = {}) {
+  const { prompt, model: requestedModel, effort: requestedEffort, engine: requestedEngine, isAdversarial = true, deep = false, jsonSchemaFile = DEFAULT_REVIEW_SCHEMA, timeoutSeconds = null, allowRepoHooks = false, onProgress } = options;
 
   // Mode-aware label: the standard /review and adversarial /adversarial-review
   // share this runner, so the progress line must reflect the actual mode.
@@ -1123,7 +1201,7 @@ export async function runGeminiReview(cwd, options = {}, { runCommandFn = runCom
             tempCleanupFailed = true;
           }
         },
-        ({ settingsFile, isolatedCwdPath }) => {
+        async ({ settingsFile, isolatedCwdPath }) => {
           const spawnCwd = !deep ? isolatedCwdPath : cwd;
           actualIsolatedCwd = Boolean(isolatedCwdPath && spawnCwd === isolatedCwdPath);
           const args = buildCliArgs(engineInfo.engine, {
@@ -1135,17 +1213,23 @@ export async function runGeminiReview(cwd, options = {}, { runCommandFn = runCom
             timeoutMs: agyPrintTimeoutMs,
             agyVersion: engineInfo.version,
             workspaceDir: deep ? cwd : null,
-            settingsFile
+            settingsFile,
+            jsonSchemaFile
           });
-          return runCommandFn(engineInfo.binary, args, {
+          return executeEngineCommand({
+            engineInfo,
+            commandArgs: args,
             cwd: spawnCwd,
             input: prompt,
             maxBuffer: MAX_BUFFER,
-            timeout: spawnTimeoutMs
+            timeout: spawnTimeoutMs,
+            onProgress,
+            runCommandFn,
+            runCommandStreamingFn,
           });
         }
       )
-    : (() => {
+    : await (async () => {
         const args = buildCliArgs(engineInfo.engine, {
           prompt,
           model,
@@ -1155,13 +1239,18 @@ export async function runGeminiReview(cwd, options = {}, { runCommandFn = runCom
           write: false,
           outputJson: useJson,
           timeoutMs: engineInfo.engine === "agy" ? agyPrintTimeoutMs : spawnTimeoutMs,
-          ...(engineInfo.engine === "agy" ? { agyVersion: engineInfo.version, workspaceDir: deep ? cwd : null } : {})
+          ...(engineInfo.engine === "agy" ? { agyVersion: engineInfo.version, workspaceDir: deep ? cwd : null, jsonSchemaFile } : {})
         });
-        return runCommandFn(engineInfo.binary, args, {
+        return executeEngineCommand({
+          engineInfo,
+          commandArgs: args,
           cwd,
           input: prompt,
           maxBuffer: MAX_BUFFER,
-          timeout: spawnTimeoutMs // hard kill — grace-later than agy's --print-timeout
+          timeout: spawnTimeoutMs, // hard kill — grace-later than agy's --print-timeout
+          onProgress,
+          runCommandFn,
+          runCommandStreamingFn,
         });
       })();
 
@@ -1207,7 +1296,10 @@ export async function runGeminiReview(cwd, options = {}, { runCommandFn = runCom
     // never stands in for review output. Parsing it for findings would be worse
     // still — the events are valid JSON, so a JSON-shaped non-review could reach
     // the findings renderer.
-    if (structured.streamed) {
+    if (structured.structuredOutput) {
+      reviewJson = structured.structuredOutput;
+      reviewText = structured.text || JSON.stringify(structured.structuredOutput);
+    } else if (structured.streamed) {
       reviewText = structured.text ?? "";
       reviewJson = reviewText ? tryParseJsonFromText(reviewText) : null;
     } else if (structured.text) {

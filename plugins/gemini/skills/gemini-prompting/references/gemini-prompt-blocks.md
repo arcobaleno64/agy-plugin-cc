@@ -188,7 +188,7 @@ Mention only major phase changes or blockers.
 
 ### `model_selection`
 
-Drives `--effort` / `--model` for the **gemini** engine. For AGY, pass an exact `agy models` ID via `--model` or a native `low`/`medium`/`high` via `--effort`, never both — see the anti-patterns file.
+Drives `--effort` / `--model` for the **gemini** engine. For AGY, pass an exact or base `agy models` ID (AGY 1.3.4+) via `--model`, a native `low`/`medium`/`high`/`xhigh` via `--effort`, or combine a compatible base model and effort — see the anti-patterns file.
 
 ```xml
 <model_selection>
@@ -196,7 +196,7 @@ Drives `--effort` / `--model` for the **gemini** engine. For AGY, pass an exact 
 --effort medium → gemini-3-flash-preview  (balanced review, research)
 --effort low   → gemini-3-flash-preview   (formatting, structure)
 --effort none  → gemini-2.5-flash-lite    (cheapest, trivial transforms)
-AGY: takes an exact `agy models` ID via --model or a native low/medium/high via --effort, never both.
+AGY: takes an exact or base `agy models` ID (1.3.4+) via --model and/or a native low/medium/high/xhigh via --effort (compatible pairs only).
 Aliases (override anytime with --model <id>): flash/pro/lite, plus *25/*3 variants. Preview
 ids ending in -preview can drift; see model-map.mjs.
 </model_selection>

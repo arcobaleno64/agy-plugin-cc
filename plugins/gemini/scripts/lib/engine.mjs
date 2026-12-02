@@ -9,7 +9,7 @@ import { EFFORT_MODEL_MAP, MODEL_ALIASES, VALID_EFFORT_LEVELS } from "./model-ma
 import { hasGeminiCredentials } from "./gemini-auth.mjs";
 
 export const ENGINE_ENV = "GEMINI_ENGINE";
-export const AGY_EFFORT_LEVELS = new Set(["low", "medium", "high"]);
+export const AGY_EFFORT_LEVELS = new Set(["low", "medium", "high", "xhigh"]);
 
 // Two different problems that used to share one message. The security refusal is
 // only the right answer when agy IS installed and resolves to something that is
@@ -404,7 +404,7 @@ export function formatAgyTimeout(timeoutMs) {
 }
 
 export function buildCliArgs(engine, options = {}) {
-  const { prompt = "", model, effort, write = false, resumeLast = false, resumeThreadId = null, outputJson = false, timeoutMs, agyVersion = null, workspaceDir = null, settingsFile = null } = options;
+  const { prompt = "", model, effort, write = false, resumeLast = false, resumeThreadId = null, outputJson = false, timeoutMs, agyVersion = null, workspaceDir = null, settingsFile = null, jsonSchemaFile = null } = options;
 
   if (engine === "agy") {
     // The prompt is always piped on stdin, so there is no positional form left to
@@ -420,12 +420,11 @@ export function buildCliArgs(engine, options = {}) {
     const args = ["--disable-slash-commands"];
     const agyModel = normalizeAgyRequestedModel(model);
     const agyEffort = normalizeAgyEffort(effort);
-    // AGY accepts each flag, but the locally reported model IDs reject the
-    // combination (machine-verified on 1.1.5). Refuse it before spawn rather
-    // than replacing a useful AGY diagnostic with a transcript-missing failure.
-    if (agyModel && agyEffort) {
-      throw new Error("AGY cannot combine --model with --effort for its available model IDs. Select a model or an effort level, not both.");
-    }
+    // AGY 1.3.4+ accepts base model names (e.g. `gemini-4-neon`) paired with
+    // `--effort`, and since 1.1.8 any incompatible `(model, effort)` pair fails
+    // immediately at 0 turns with an `invalid model selection` ERROR envelope
+    // that `classifyCliFailure` maps to `model-unavailable` (preserving AGY's
+    // own diagnostic in `detail`). Forward both flags when given.
     if (agyModel) args.push("--model", agyModel);
     if (agyEffort) args.push("--effort", agyEffort);
     if (outputJson) {
@@ -495,6 +494,12 @@ export function buildCliArgs(engine, options = {}) {
         throw new Error("settingsFile must be a non-empty absolute path without NUL bytes.");
       }
       args.push("--settings", settingsFile);
+    }
+    if (jsonSchemaFile != null) {
+      if (typeof jsonSchemaFile !== "string" || !jsonSchemaFile || jsonSchemaFile.includes("\u0000") || !path.isAbsolute(jsonSchemaFile)) {
+        throw new Error("jsonSchemaFile must be a non-empty absolute path without NUL bytes.");
+      }
+      args.push("--json-schema", jsonSchemaFile);
     }
     const timeout = formatAgyTimeout(timeoutMs);
     if (timeout) args.push("--print-timeout", timeout);

@@ -112,7 +112,7 @@ test("CRLF line endings parse identically", () => {
 
 // --- through the real turn path ---------------------------------------------
 
-import { runGeminiTurn } from "../plugins/gemini/scripts/lib/gemini.mjs";
+import { DEFAULT_REVIEW_SCHEMA, runGeminiTurn } from "../plugins/gemini/scripts/lib/gemini.mjs";
 
 function agyEngine(version) {
   return () => ({ engine: "agy", binary: "/fake/agy.exe", version });
@@ -746,4 +746,393 @@ test("the read-only resume the refusal suggests actually runs and records the wo
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
   }
+});
+
+test("runGeminiReview forwards --json-schema on AGY default and deep runs while runGeminiTurn omits it", async () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "agy-schema-args-"));
+  try {
+    initGitRepo(repo);
+    const validReview = { verdict: "approve", summary: "ok", findings: [], next_steps: [] };
+    const reviewStream = JSON.stringify({
+      event: "result",
+      result: { conversation_id: CONV, status: "SUCCESS", response: JSON.stringify(validReview), structured_output: validReview }
+    });
+
+    const defaultRun = stubRun({ stdout: reviewStream });
+    await runGeminiReview(repo, { prompt: "review", engine: "agy", deep: false }, {
+      runCommandFn: defaultRun,
+      detectEngineFn: () => ({ engine: "agy", binary: "/fake/agy.exe", version: "1.5.21", supportsSettings: true })
+    });
+
+    const deepLegacyRun = stubRun({ stdout: reviewStream });
+    await runGeminiReview(repo, { prompt: "review", engine: "agy", deep: true }, {
+      runCommandFn: deepLegacyRun,
+      detectEngineFn: () => ({ engine: "agy", binary: "/fake/agy.exe", version: "1.1.12", supportsSettings: false })
+    });
+
+    const deepSettingsRun = stubRun({ stdout: reviewStream });
+    await runGeminiReview(repo, { prompt: "review", engine: "agy", deep: true }, {
+      runCommandFn: deepSettingsRun,
+      detectEngineFn: () => ({ engine: "agy", binary: "/fake/agy.exe", version: "1.5.21", supportsSettings: true })
+    });
+
+    const taskRun = stubRun({
+      stdout: JSON.stringify({ event: "result", result: { conversation_id: CONV, status: "SUCCESS", response: "ok" } })
+    });
+    await runGeminiTurn(repo, { prompt: "task", write: false, engine: "agy" }, {
+      runCommandFn: taskRun,
+      detectEngineFn: () => ({ engine: "agy", binary: "/fake/agy.exe", version: "1.5.21", supportsSettings: true })
+    });
+
+    for (const stub of [defaultRun, deepLegacyRun, deepSettingsRun]) {
+      const args = stub.calls[0].args;
+      const idx = args.indexOf("--json-schema");
+      assert.notEqual(idx, -1, `expected --json-schema in ${args.join(" ")}`);
+      assert.equal(args[idx + 1], DEFAULT_REVIEW_SCHEMA);
+    }
+    assert.ok(!taskRun.calls[0].args.includes("--json-schema"), "task turns must not pass --json-schema");
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("runGeminiReview prefers structured_output on uninterrupted SUCCESS and ignores it on ERROR or cut-off runs", async () => {
+  const schemaResult = {
+    verdict: "needs-attention",
+    summary: "SQL injection detected.",
+    findings: [
+      {
+        severity: "critical",
+        title: "SQLi",
+        body: "Unsanitized input",
+        file: "auth.js",
+        line_start: 1,
+        line_end: 1,
+        confidence: 0.95,
+        recommendation: "Use parameterized queries"
+      }
+    ],
+    next_steps: ["Fix query"]
+  };
+
+  // Non-JSON leading prose in response should not break when structured_output is present.
+  const proseWithStructured = await runGeminiReview("/repo", { prompt: "review", engine: "agy" }, {
+    runCommandFn: stubRun({
+      stdout: JSON.stringify({
+        event: "result",
+        result: {
+          conversation_id: CONV,
+          status: "SUCCESS",
+          response: "prose summary instead of JSON",
+          structured_output: schemaResult
+        }
+      })
+    }),
+    detectEngineFn: agyEngine("1.5.21")
+  });
+  assert.equal(proseWithStructured.status, 0);
+  assert.equal(proseWithStructured.partial, false);
+  assert.deepEqual(proseWithStructured.reviewJson, schemaResult);
+
+  // Empty string response with valid structured_output still succeeds cleanly.
+  const emptyRespWithStructured = await runGeminiReview("/repo", { prompt: "review", engine: "agy" }, {
+    runCommandFn: stubRun({
+      stdout: JSON.stringify({
+        event: "result",
+        result: {
+          conversation_id: CONV,
+          status: "SUCCESS",
+          response: "",
+          structured_output: schemaResult
+        }
+      })
+    }),
+    detectEngineFn: agyEngine("1.5.21")
+  });
+  assert.equal(emptyRespWithStructured.status, 0);
+  assert.equal(emptyRespWithStructured.partial, false);
+  assert.deepEqual(emptyRespWithStructured.reviewJson, schemaResult);
+
+  // ERROR envelope must not treat structured_output as a clean success.
+  const errorWithStructured = await runGeminiReview("/repo", { prompt: "review", engine: "agy" }, {
+    runCommandFn: stubRun({
+      status: 1,
+      stdout: JSON.stringify({
+        event: "result",
+        result: {
+          conversation_id: CONV,
+          status: "ERROR",
+          response: "",
+          error: "aborted by error",
+          structured_output: schemaResult
+        }
+      })
+    }),
+    detectEngineFn: agyEngine("1.5.21")
+  });
+  assert.equal(errorWithStructured.status, 1);
+  assert.equal(errorWithStructured.reviewJson, null);
+
+  // Mid-turn print-timeout must keep partial status and fail even if structured_output appeared.
+  const cutOffWithStructured = await runGeminiReview("/repo", { prompt: "review", engine: "agy" }, {
+    runCommandFn: stubRun({
+      status: 0,
+      stdout: JSON.stringify({
+        event: "result",
+        result: {
+          conversation_id: CONV,
+          status: "SUCCESS",
+          response: JSON.stringify(schemaResult),
+          structured_output: schemaResult
+        }
+      }),
+      stderr: "[agy] print timeout after 12s with turn in progress; returning partial output\n"
+    }),
+    detectEngineFn: agyEngine("1.5.21")
+  });
+  assert.notEqual(cutOffWithStructured.status, 0);
+  assert.equal(cutOffWithStructured.partial, true);
+  assert.equal(cutOffWithStructured.failure?.category, "timeout");
+});
+
+import { ensureStateDir, listJobs, resolveJobLogFile, upsertJob } from "../plugins/gemini/scripts/lib/state.mjs";
+import { createJobProgressUpdater, createJobRecord, createProgressReporter } from "../plugins/gemini/scripts/lib/tracked-jobs.mjs";
+import { readJobProgressPreview } from "../plugins/gemini/scripts/lib/job-control.mjs";
+import { makeTempDir } from "./helpers.mjs";
+
+test("createAgyStreamReader emits sanitized deduplicated progress events for init, tools, deltas, and result", () => {
+  const events = [];
+  const reader = createAgyStreamReader({
+    onProgress: (ev) => events.push(ev)
+  });
+
+  const lines = [
+    JSON.stringify({ event: "init", conversation_id: CONV, init: { cwd: "/secret/repo", model: "gemini-4-neon" } }),
+    JSON.stringify({ event: "step_update", step_update: { step_index: 0, state: "DONE", step_type: "agent_response" } }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 1,
+        state: "ACTIVE",
+        step_type: "tool",
+        tool_name: "read_file",
+        tool_info: { parameters: { Path: "/Users/alice/private-repo/src/auth.mjs" } }
+      }
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 1,
+        state: "DONE",
+        step_type: "tool",
+        tool_name: "read_file",
+        tool_info: { parameters: { Path: "/Users/alice/private-repo/src/auth.mjs" } }
+      }
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 2,
+        state: "ACTIVE",
+        step_type: "tool",
+        tool_name: "grep_search",
+        tool_info: { parameters: { Query: "SUPER_SECRET_TOKEN_123" } }
+      }
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 3,
+        state: "ACTIVE",
+        step_type: "tool",
+        tool_name: "edit_file",
+        tool_info: { parameters: { TargetFile: "C:\\secret\\path\\handler.mjs" } }
+      }
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 4,
+        state: "ACTIVE",
+        step_type: "tool",
+        tool_name: "run_command",
+        tool_info: { parameters: { CommandLine: "TOKEN=super-secret npm test /Users/alice/private-repo" } }
+      }
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 5,
+        state: "ACTIVE",
+        step_type: "tool",
+        tool_name: "run_command",
+        tool_info: { parameters: { CommandLine: "rg SHELL_SECRET_QUERY /Users/alice/private-repo" } }
+      }
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 6,
+        state: "ERROR",
+        step_type: "tool",
+        tool_name: "run_command",
+        tool_info: { error: { message: "matches user-configured deny rule" } }
+      }
+    }),
+    JSON.stringify({ event: "step_update", step_update: { step_index: 7, state: "ACTIVE", step_type: "agent_response", text_delta: "Hello" } }),
+    JSON.stringify({ event: "step_update", step_update: { step_index: 7, state: "DONE", step_type: "agent_response", text_delta: " world" } }),
+    JSON.stringify({ event: "result", result: { conversation_id: CONV, status: "SUCCESS", finished_reason: "stop", response: "Hello world" } })
+  ];
+
+  for (const line of lines) reader.accept(line);
+
+  const renderedAll = JSON.stringify(events);
+  assert.doesNotMatch(renderedAll, /private-repo/, "host directory segments are stripped to basename");
+  assert.doesNotMatch(renderedAll, /C:\\\\secret/, "Windows directory segments are stripped to basename");
+  assert.doesNotMatch(renderedAll, /SUPER_SECRET_TOKEN_123|SHELL_SECRET_QUERY|super-secret/, "search queries and command arguments/secrets are never emitted");
+
+  assert.deepEqual(
+    events.map((e) => [e.phase, e.message]),
+    [
+      ["investigating", "AGY session initialized (gemini-4-neon)."],
+      ["investigating", "Reading auth.mjs."],
+      ["investigating", "Searching workspace."],
+      ["editing", "Editing handler.mjs."],
+      ["verifying", "Running verification command."],
+      ["running", "Running command."],
+      ["running", "AGY tool denied by policy (run_command)."],
+      ["finalizing", "Generating AGY response..."],
+      ["finalizing", "AGY result received (SUCCESS, finished_reason=stop)."]
+    ]
+  );
+  assert.equal(events[0].threadId, CONV);
+});
+
+test("runGeminiTurn and runGeminiReview stream live AGY progress into tracked jobs and preview", async (t) => {
+  const ws = makeTempDir("agy-stream-live-");
+  t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
+  ensureStateDir(ws);
+
+  const jobId = "task-live-1";
+  const logFile = resolveJobLogFile(ws, jobId);
+  fs.mkdirSync(path.dirname(logFile), { recursive: true });
+  upsertJob(ws, createJobRecord({ id: jobId, jobClass: "task", status: "running", prompt: "inspect" }));
+
+  const onProgress = createProgressReporter({
+    logFile,
+    onEvent: createJobProgressUpdater(ws, jobId)
+  });
+
+  const observedDuringRun = [];
+  const fakeStreamingRun = async (_binary, _args, opts) => {
+    const streamLines = [
+      JSON.stringify({ event: "init", conversation_id: CONV, init: { cwd: ws, model: "gemini-4-neon" } }),
+      JSON.stringify({
+        event: "step_update",
+        step_update: { step_index: 0, state: "ACTIVE", step_type: "tool", tool_name: "read_file", tool_info: { parameters: { Path: path.join(ws, "app.mjs") } } }
+      }),
+      JSON.stringify({
+        event: "step_update",
+        step_update: { step_index: 1, state: "ACTIVE", step_type: "tool", tool_name: "run_command", tool_info: { parameters: { CommandLine: "node --test" } } }
+      }),
+      JSON.stringify({ event: "step_update", step_update: { step_index: 2, state: "ACTIVE", step_type: "agent_response", text_delta: "Done." } }),
+      JSON.stringify({ event: "result", result: { conversation_id: CONV, status: "SUCCESS", response: "Done." } })
+    ];
+    for (const line of streamLines) {
+      opts.onStdoutLine(line);
+      const midJob = listJobs(ws).find((j) => j.id === jobId);
+      observedDuringRun.push({ phase: midJob?.phase, threadId: midJob?.threadId });
+    }
+    return { status: 0, signal: null, stdout: streamLines.join("\n"), stderr: "", error: null };
+  };
+
+  const turnRes = await runGeminiTurn(ws, { prompt: "inspect", write: false, engine: "agy", onProgress }, {
+    runCommandStreamingFn: fakeStreamingRun,
+    detectEngineFn: agyEngine("1.5.21")
+  });
+  assert.equal(turnRes.status, 0);
+  assert.equal(turnRes.threadId, CONV);
+  assert.equal(observedDuringRun[0].threadId, CONV, "threadId persisted as soon as init streamed");
+  assert.ok(observedDuringRun.some((s) => s.phase === "investigating"));
+  assert.ok(observedDuringRun.some((s) => s.phase === "verifying"));
+  assert.ok(observedDuringRun.some((s) => s.phase === "finalizing"));
+
+  const preview = readJobProgressPreview(logFile, 10);
+  assert.ok(preview.some((line) => line.includes("Reading app.mjs.")));
+  assert.ok(preview.some((line) => line.includes("Running verification command.")));
+  assert.ok(preview.some((line) => line.includes("Generating AGY response...")));
+
+  const reviewProgress = [];
+  const reviewRes = await runGeminiReview(
+    ws,
+    { prompt: "review", engine: "agy", onProgress: (ev) => reviewProgress.push(ev) },
+    { runCommandStreamingFn: fakeStreamingRun, detectEngineFn: agyEngine("1.5.21") }
+  );
+  assert.equal(reviewRes.status, 0);
+  assert.ok(reviewProgress.some((ev) => ev.engine === "agy" && ev.message === "Reading app.mjs."));
+});
+
+test("resolveAgyStructuredResult treats finished_reason print_timeout and interrupted as incomplete even with SUCCESS envelope", async () => {
+  const schemaResult = { verdict: "FAIL", summary: "Partial", findings: [] };
+
+  const printTimedOutNoText = await runGeminiReview("/repo", { prompt: "review", engine: "agy" }, {
+    runCommandFn: stubRun({
+      status: 0,
+      stdout: JSON.stringify({
+        event: "result",
+        result: {
+          conversation_id: CONV,
+          status: "SUCCESS",
+          finished_reason: "print_timeout",
+          response: "",
+          structured_output: schemaResult
+        }
+      })
+    }),
+    detectEngineFn: agyEngine("1.5.21")
+  });
+  assert.notEqual(printTimedOutNoText.status, 0);
+  assert.equal(printTimedOutNoText.partial, false);
+  assert.equal(printTimedOutNoText.reviewJson, null);
+  assert.equal(printTimedOutNoText.failure?.category, "timeout");
+
+  const printTimedOutWithText = await runGeminiReview("/repo", { prompt: "review", engine: "agy" }, {
+    runCommandFn: stubRun({
+      status: 0,
+      stdout: JSON.stringify({
+        event: "result",
+        result: {
+          conversation_id: CONV,
+          status: "SUCCESS",
+          finished_reason: "print_timeout",
+          response: JSON.stringify(schemaResult),
+          structured_output: schemaResult
+        }
+      })
+    }),
+    detectEngineFn: agyEngine("1.5.21")
+  });
+  assert.notEqual(printTimedOutWithText.status, 0);
+  assert.equal(printTimedOutWithText.partial, true);
+  assert.equal(printTimedOutWithText.failure?.category, "timeout");
+
+  const interrupted = await runGeminiTurn("/repo", { prompt: "work", write: false, engine: "agy" }, {
+    runCommandFn: stubRun({
+      status: 0,
+      stdout: JSON.stringify({
+        event: "result",
+        result: {
+          conversation_id: CONV,
+          status: "SUCCESS",
+          finished_reason: "interrupted",
+          response: "partial text"
+        }
+      })
+    }),
+    detectEngineFn: agyEngine("1.5.21")
+  });
+  assert.notEqual(interrupted.status, 0);
+  assert.equal(interrupted.partial, true);
+  assert.equal(interrupted.finalMessage, "partial text");
+  assert.equal(interrupted.failure?.category, "cancelled");
 });

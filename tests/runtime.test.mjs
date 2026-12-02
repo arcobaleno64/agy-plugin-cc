@@ -34,8 +34,10 @@ import {
 import {
   buildReviewPrompt,
   dispatchAdversarialReview,
-  dispatchBackgroundTask
+  dispatchBackgroundTask,
+  REVIEW_SCHEMA
 } from "../plugins/gemini/scripts/gemini-companion.mjs";
+import { runGeminiTurn } from "../plugins/gemini/scripts/lib/gemini.mjs";
 import { classifyCliFailure } from "../plugins/gemini/scripts/lib/failures.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -1041,6 +1043,9 @@ test("an AGY review sends the generated review prompt on stdin", { skip: process
   const capture = JSON.parse(fs.readFileSync(capturePath, "utf8"));
   assert.match(capture.stdin, /export const value = 2/);
   assert.ok(!capture.args.includes("--print"));
+  const schemaAt = capture.args.indexOf("--json-schema");
+  assert.notEqual(schemaAt, -1);
+  assert.equal(capture.args[schemaAt + 1], REVIEW_SCHEMA);
 });
 
 test("task preserves AGY stderr when no transcript response is recoverable", () => {
@@ -1203,13 +1208,20 @@ test("dispatchAdversarialReview validates every engine before spawning a group w
   let spawnCount = 0;
 
   assert.throws(
-    () => dispatchAdversarialReview({ cwd: repo, scope: "working-tree", engines: ["gemini", "agy"], effort: "xhigh" }, {
+    () => dispatchAdversarialReview({ cwd: repo, scope: "working-tree", engines: ["gemini", "agy"], effort: "minimal" }, {
       spawnFn() { spawnCount += 1; return { pid: spawnCount, unref() {} }; },
-      detectEngineFn(engine) { return { engine, version: "1.1.10" }; }
+      detectEngineFn(engine) { return { engine, version: "1.5.21" }; }
     }),
     /AGY supports --effort values/
   );
   assert.equal(spawnCount, 0);
+
+  const dispatched = dispatchAdversarialReview({ cwd: repo, scope: "working-tree", engines: ["gemini", "agy"], effort: "xhigh" }, {
+    spawnFn() { spawnCount += 1; return { pid: spawnCount, unref() {} }; },
+    detectEngineFn(engine) { return { engine, version: "1.5.21" }; }
+  });
+  assert.equal(dispatched.jobIds.length, 2);
+  assert.equal(spawnCount, 2);
   fs.rmSync(repo, { recursive: true, force: true });
 });
 
@@ -1218,14 +1230,78 @@ test("background AGY task validates model and effort before spawning", () => {
   let spawned = false;
 
   assert.throws(
-    () => dispatchBackgroundTask({ cwd: repo, engine: "agy", model: "gemini-3.6-flash-low", effort: "high", prompt: "diagnose" }, {
+    () => dispatchBackgroundTask({ cwd: repo, engine: "agy", model: "pro", effort: "xhigh", prompt: "diagnose" }, {
       spawnFn() { spawned = true; return { pid: 1, unref() {} }; },
-      detectEngineFn() { return { engine: "agy", version: "1.1.10" }; }
+      detectEngineFn() { return { engine: "agy", version: "1.5.21" }; }
     }),
-    /cannot combine --model with --effort/
+    /does not accept the Gemini model alias/
+  );
+  assert.throws(
+    () => dispatchBackgroundTask({ cwd: repo, engine: "agy", model: "gemini-4-neon", effort: "minimal", prompt: "diagnose" }, {
+      spawnFn() { spawned = true; return { pid: 1, unref() {} }; },
+      detectEngineFn() { return { engine: "agy", version: "1.5.21" }; }
+    }),
+    /AGY supports --effort values/
   );
   assert.equal(spawned, false);
+
+  const queued = dispatchBackgroundTask({ cwd: repo, engine: "agy", model: "gemini-4-neon", effort: "xhigh", prompt: "diagnose" }, {
+    spawnFn() { spawned = true; return { pid: 1, unref() {} }; },
+    detectEngineFn() { return { engine: "agy", version: "1.5.21" }; }
+  });
+  assert.equal(spawned, true);
+  assert.equal(queued.status, "queued");
   fs.rmSync(repo, { recursive: true, force: true });
+});
+
+test("runGeminiTurn forwards AGY --model + --effort xhigh and classifies incompatible pairs as model-unavailable", async (t) => {
+  const { repo } = setupRepo("task");
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+
+  const recordedArgs = [];
+  const successTurn = await runGeminiTurn(repo, { prompt: "Say OK", write: false, model: "gemini-4-neon", effort: "xhigh" }, {
+    detectEngineFn: () => ({ engine: "agy", binary: "/fake/agy.exe", version: "1.5.21" }),
+    runCommandFn: (_bin, args) => {
+      recordedArgs.push(args);
+      return {
+        status: 0,
+        stdout: [
+          JSON.stringify({ event: "init", conversation_id: "conv-xhigh-1", init: { cwd: repo, permission_mode: "always-proceed" } }),
+          JSON.stringify({ event: "result", result: { conversation_id: "conv-xhigh-1", status: "SUCCESS", response: "OK\n", duration_seconds: 1.2, num_turns: 1 } })
+        ].join("\n"),
+        stderr: ""
+      };
+    }
+  });
+  assert.equal(successTurn.status, 0);
+  assert.equal(successTurn.finalMessage, "OK");
+  assert.deepEqual(recordedArgs[0].slice(recordedArgs[0].indexOf("--model"), recordedArgs[0].indexOf("--model") + 2), ["--model", "gemini-4-neon"]);
+  assert.deepEqual(recordedArgs[0].slice(recordedArgs[0].indexOf("--effort"), recordedArgs[0].indexOf("--effort") + 2), ["--effort", "xhigh"]);
+
+  const badPairError = 'invalid model selection (--model "gemini-4-carbon" --effort "xhigh"): gemini-4-carbon has no "xhigh" effort (available: low, medium, high)';
+  const rejectedTurn = await runGeminiTurn(repo, { prompt: "Say OK", write: false, model: "gemini-4-carbon", effort: "xhigh" }, {
+    detectEngineFn: () => ({ engine: "agy", binary: "/fake/agy.exe", version: "1.5.21" }),
+    runCommandFn: () => ({
+      status: 1,
+      stdout: JSON.stringify({
+        event: "result",
+        result: {
+          conversation_id: "",
+          status: "ERROR",
+          response: "",
+          error: badPairError,
+          duration_seconds: 0,
+          num_turns: 0,
+          finished_reason: "error"
+        }
+      }),
+      stderr: `error: ${badPairError}\n`
+    })
+  });
+  assert.equal(rejectedTurn.status, 1);
+  assert.equal(rejectedTurn.failure?.category, "model-unavailable");
+  assert.equal(rejectedTurn.failure?.retryable, false);
+  assert.match(rejectedTurn.failure?.detail ?? "", /available: low, medium, high/);
 });
 
 test("task --background enqueues a detached worker and reports completion", async () => {

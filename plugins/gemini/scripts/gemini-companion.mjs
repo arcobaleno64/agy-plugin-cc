@@ -72,14 +72,11 @@ import { MODEL_MAP_METADATA, MODEL_ALIAS_ENTRIES } from "./lib/model-map.mjs";
 
 const ROOT_DIR = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const SELF_PATH = fileURLToPath(import.meta.url);
-// The review output contract. Not read at runtime: the shape is carried to the
-// model inside the prompt (`prompts/review.md`, and the reference in
-// `skills/gemini-prompting/`) rather than handed to the CLI as a schema file,
-// because the gemini engine has no flag that accepts one. AGY 1.1.8 does
-// (`--json-schema`); adopting it is an open follow-up, and this is the path it
-// would use. Kept deliberately — the file it names exists and is the written
-// form of a contract two prompts and the bench scorer all depend on.
-const REVIEW_SCHEMA = path.join(ROOT_DIR, "schemas", "review-output.schema.json");
+// The review output contract. AGY 1.1.8+ enforces it natively via `--json-schema`
+// (guaranteed by AGY_MINIMUM_VERSION >= 1.1.12), while the gemini engine has no
+// schema flag and continues to receive the contract inside the prompt
+// (`prompts/review.md` and `prompts/adversarial-review.md`).
+export const REVIEW_SCHEMA = path.join(ROOT_DIR, "schemas", "review-output.schema.json");
 const DEFAULT_STATUS_WAIT_TIMEOUT_MS = 240000;
 const DEFAULT_STATUS_POLL_INTERVAL_MS = 2000;
 const STOP_REVIEW_TASK_MARKER = "";
@@ -819,6 +816,7 @@ export async function executeReviewRun(request, deps = {}) {
     // and read the repository with no repository to read is the shape this fixes.
     deep: Boolean(request.deep),
     allowRepoHooks: Boolean(request.allowRepoHooks),
+    jsonSchemaFile: REVIEW_SCHEMA,
     timeoutSeconds: request.timeoutSeconds ?? null,
     onProgress: request.onProgress
   }, {
@@ -1182,9 +1180,6 @@ function prepareEngineSelection(engineInfo, model, effort) {
   if (engineInfo.engine === "agy") {
     const agyModel = normalizeAgyRequestedModel(requestedModel);
     const agyEffort = normalizeAgyEffort(requestedEffort);
-    if (agyModel && agyEffort) {
-      throw new Error("AGY cannot combine --model with --effort for its available model IDs. Select a model or an effort level, not both.");
-    }
     return { model: agyModel, effort: agyEffort };
   }
 
@@ -1194,9 +1189,9 @@ function prepareEngineSelection(engineInfo, model, effort) {
 // Resolves the engine only when the request needs one to be understood. That is
 // the whole rule: prepareEngineSelection returns on the same condition one level
 // down, and normalising a model or an effort is the only thing here that has to
-// know which engine it is for -- AGY and gemini take different model IDs, and
-// "cannot combine --model with --effort" is an AGY rule alone. With neither
-// given there is nothing to validate against.
+// know which engine it is for -- AGY and gemini take different model IDs and
+// effort sets (AGY rejects Gemini aliases and `none`/`minimal` effort tiers,
+// while gemini accepts both). With neither given there is nothing to validate against.
 //
 // The visible consequence (#150): on a sub-floor AGY, `--background` with a
 // model refuses before a job exists, and without one queues a job whose worker

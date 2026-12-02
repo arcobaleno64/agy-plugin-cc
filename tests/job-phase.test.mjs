@@ -59,21 +59,29 @@ test("progress log content does not influence the phase", (t) => {
   assert.ok(enriched.progressPreview.length > 0, "the preview is still shown to the user");
 });
 
-// The claim the deleted code rested on: that something emits tool-level lines.
-// This asserts the actual set of progress messages, so if a future change starts
-// emitting richer ones, this test fails and the phase logic can be revisited
-// deliberately rather than by accident.
-test("the engine emits only coarse progress messages, which is why phases are coarse", () => {
-  const source = fs.readFileSync(path.join(ROOT, "plugins", "gemini", "scripts", "lib", "gemini.mjs"), "utf8");
-  const messages = [...source.matchAll(/onProgress\?\.\(\{\s*message:\s*(`[^`]*`|"[^"]*"|[^,]+)/g)]
+// Structured live phases come from `createAgyStreamReader` in `agy-stream.mjs`
+// (and `gemini.mjs` lifecycle events), never from scraping free-text log
+// prefixes in `job-control.mjs`. Verify that `agy-stream.mjs` emits only canonical
+// phases and that `gemini.mjs` keeps only its lifecycle progress lines.
+test("live stream phases stay canonical while job-control never scrapes logs", () => {
+  const geminiSource = fs.readFileSync(path.join(ROOT, "plugins", "gemini", "scripts", "lib", "gemini.mjs"), "utf8");
+  const messages = [...geminiSource.matchAll(/onProgress\?\.\(\{\s*message:\s*(`[^`]*`|"[^"]*"|[^,]+)/g)]
     .map((m) => m[1].trim());
 
-  assert.ok(messages.length > 0, "no progress messages found — the extraction broke, not the code");
+  assert.ok(messages.length > 0, "no progress messages found in gemini.mjs");
   for (const message of messages) {
     assert.doesNotMatch(
       message,
       /searching:|running command:|running tool:|applying |file changes |command completed:/i,
-      `a tool-level progress message appeared (${message}); the phase fallback may now be able to do better`
+      `an unexpected free-text prefix appeared in gemini.mjs (${message})`
     );
+  }
+
+  const streamSource = fs.readFileSync(path.join(ROOT, "plugins", "gemini", "scripts", "lib", "agy-stream.mjs"), "utf8");
+  const phases = [...streamSource.matchAll(/phase:\s*"([a-z]+)"/g)].map((m) => m[1]);
+  assert.ok(phases.length > 0, "expected canonical phase emissions in agy-stream.mjs");
+  const allowed = new Set(["investigating", "editing", "verifying", "running", "finalizing"]);
+  for (const phase of phases) {
+    assert.ok(allowed.has(phase), `unexpected stream phase '${phase}' in agy-stream.mjs`);
   }
 });

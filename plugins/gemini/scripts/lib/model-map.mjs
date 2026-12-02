@@ -45,13 +45,13 @@ export const MODEL_ALIASES = new Map(MODEL_ALIAS_ENTRIES.map((entry) => [entry.a
 // Reasoning-effort tier -> resolved model, used when --effort is supplied
 // without an explicit --model. These apply to the GEMINI engine only.
 //
-// AGY has its own model surface and takes exact ids from `agy models`; the two
-// namespaces do not overlap, which is why normalizeAgyRequestedModel rejects
-// Gemini aliases outright. The structural reason is what matters and does not
-// change: AGY encodes the effort tier into the id (`gemini-3.8-flash-high`),
-// while this map keeps model and effort separate, so no AGY id is ever a valid
-// value here. AGY also accepts native --effort low|medium|high, which the
-// declared version floor (AGY_MINIMUM_VERSION in engine.mjs) guarantees.
+// AGY has its own model surface and takes exact or base ids from `agy models`;
+// the two namespaces do not overlap, which is why normalizeAgyRequestedModel
+// rejects Gemini aliases outright. Older AGY encoded the effort tier solely
+// into the id (`gemini-3.8-flash-high`), while AGY 1.3.4+ also accepts base
+// model names paired with `--effort`. AGY accepts native `--effort` values
+// `low|medium|high|xhigh` (compatibility across model families is validated by
+// AGY itself at runtime).
 //
 // This comment used to enumerate the AGY ids as of 1.1.10, and by 1.1.13 the
 // listing had gained three that it did not mention. Nothing depended on the

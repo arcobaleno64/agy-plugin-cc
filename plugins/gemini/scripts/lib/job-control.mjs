@@ -129,29 +129,14 @@ function formatElapsedDuration(startValue, endValue = null) {
 }
 
 // Phase for a job whose own `phase` field is absent — a record written before
-// the field existed, or one whose progress event never landed.
+// the field existed, one running on the non-streaming `gemini` engine, or one
+// whose progress event never landed.
 //
-// It used to also scan the progress log for tool-level prefixes ("searching:",
-// "running command:", "applying ") and report `investigating`, `verifying` or
-// `editing`. Those tests could not have passed under any input: every line is
-// written as `[<iso timestamp>] <message>` (appendLogLine) and the preview keeps
-// only lines starting with "[", so `startsWith("searching:")` was false by
-// construction.
-//
-// Nothing wrote such lines either. The log receives only the six progress
-// messages `lib/gemini.mjs` emits — "Detecting engine...", "Starting <engine>
-// turn...", "Turn completed." and their review equivalents — because
-// `runCommand` is `spawnSync`: the engine's output arrives in one blocking
-// return, not as events, so there is nothing to narrate mid-run.
-//
-// Nor is that detail obtainable. AGY 1.1.8's `--output-format stream-json` was
-// measured on 1.1.10 (2026-08-05): it emits `step_type` values of `tool`,
-// `agent_response`, `user_input`, `checkpoint` and `unknown` — and **`tool`
-// carries no tool name or arguments**, so read-versus-run-tests-versus-edit
-// cannot be distinguished from it either. Reporting those phases would have
-// required inventing them.
-//
-// What remains is what is actually known: the job's own status, and its class.
+// Live AGY runs now emit structured phase updates (`investigating`, `editing`,
+// `verifying`, `running`, `finalizing`) directly through `createAgyStreamReader`
+// + `runCommandStreaming` into `job.phase`, rather than scraping free-text log
+// lines. When `job.phase` is absent, this fallback infers only what is reliably
+// known from the job's own status and class.
 function fallbackJobPhase(job) {
   switch (job.status) {
     case "queued":

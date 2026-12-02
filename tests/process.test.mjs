@@ -15,6 +15,7 @@ import {
   resolveBinaryPath,
   resolveNodeShimEntry,
   runCommand,
+  runCommandStreaming,
   quoteForWindowsShell,
   resetSpawnTargetCacheForTesting
 } from "../plugins/gemini/scripts/lib/process.mjs";
@@ -755,4 +756,189 @@ test("a cancel kills a real engine the tree walk never saw", {
   // that it cannot.
   await waitFor(() => !isPidAlive(childPid), 10_000);
   assert.equal(isPidAlive(childPid), false);
+});
+
+test("runCommandStreaming delivers incremental UTF-8 lines before child exit and flushes trailing line", async () => {
+  const seen = [];
+  let sawFirstBeforeExit = false;
+  const script = [
+    "process.stdout.write('{\"step\":1}\\n');",
+    "setTimeout(() => {",
+    "  process.stdout.write(Buffer.from('{\"msg\":\"繁體'));",
+    "  setTimeout(() => {",
+    "    process.stdout.write(Buffer.from('中文\"}\\n{\"tail\":true}'));",
+    "  }, 25);",
+    "}, 80);"
+  ].join("");
+
+  let exited = false;
+  const resultPromise = runCommandStreaming(process.execPath, ["-e", script], {
+    onStdoutLine: (line) => {
+      if (seen.length === 0 && !exited) {
+        sawFirstBeforeExit = true;
+      }
+      seen.push(line);
+    }
+  });
+  await waitFor(() => seen.length >= 1, 2000, 10);
+  assert.equal(seen.length, 1, "first line arrived before delayed second chunk");
+  assert.equal(sawFirstBeforeExit, true);
+
+  const result = await resultPromise;
+  exited = true;
+  assert.equal(result.status, 0);
+  assert.equal(result.error, null);
+  assert.deepEqual(seen, ['{"step":1}', '{"msg":"繁體中文"}', '{"tail":true}']);
+  assert.equal(result.stdout, '{"step":1}\n{"msg":"繁體中文"}\n{"tail":true}');
+});
+
+test("runCommandStreaming enforces timeout with ETIMEDOUT while preserving already streamed lines", async () => {
+  const seen = [];
+  const script = "console.log('line-1'); setTimeout(() => {}, 15000);";
+  const result = await runCommandStreaming(process.execPath, ["-e", script], {
+    timeout: 1200,
+    onStdoutLine: (line) => seen.push(line)
+  });
+  assert.equal(result.error?.code, "ETIMEDOUT");
+  assert.notEqual(result.status, 0);
+  assert.deepEqual(seen, ["line-1"]);
+  assert.match(result.stdout, /line-1/);
+});
+
+function isPidRunningNonZombie(pid) {
+  if (!isPidAlive(pid)) {
+    return false;
+  }
+  if (process.platform === "win32") {
+    return true;
+  }
+  const ps = runCommand("ps", ["-o", "stat=", "-p", String(pid)]);
+  if (ps.error || ps.status !== 0) {
+    return false;
+  }
+  const stat = String(ps.stdout ?? "").trim();
+  return stat.length > 0 && !stat.startsWith("Z");
+}
+
+test("runCommandStreaming terminates descendant holding inherited stdio on timeout", async (t) => {
+  let grandchildPid = null;
+  t.after(() => {
+    if (Number.isFinite(grandchildPid) && isPidRunningNonZombie(grandchildPid)) {
+      try { process.kill(grandchildPid, "SIGKILL"); } catch {}
+    }
+  });
+
+  const parentScript = [
+    "const { spawn } = require('node:child_process');",
+    "const g = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'inherit' });",
+    "console.log('child=' + g.pid);",
+    "setTimeout(() => {}, 30000);"
+  ].join("");
+
+  const startedAt = Date.now();
+  const result = await runCommandStreaming(process.execPath, ["-e", parentScript], {
+    timeout: 800,
+    killGraceMs: 250,
+    onStdoutLine: (line) => {
+      const m = /^child=(\d+)$/.exec(line);
+      if (m) grandchildPid = Number(m[1]);
+    }
+  });
+  const elapsedMs = Date.now() - startedAt;
+
+  assert.equal(result.error?.code, "ETIMEDOUT");
+  assert.ok(elapsedMs < 10_000, `expected bounded cleanup, took ${elapsedMs}ms`);
+  assert.ok(Number.isFinite(grandchildPid), `expected grandchild pid in stdout, got: ${result.stdout}`);
+  await waitFor(() => !isPidRunningNonZombie(grandchildPid), 5000);
+  assert.equal(isPidRunningNonZombie(grandchildPid), false, "descendant holding inherited stdio should be terminated");
+});
+
+test("runCommandStreaming kills reparented SIGTERM-ignoring POSIX descendants on escalation", {
+  skip: process.platform === "win32" && "posix-only"
+}, async (t) => {
+  let grandchildPid = null;
+  t.after(() => {
+    if (Number.isFinite(grandchildPid) && isPidRunningNonZombie(grandchildPid)) {
+      try { process.kill(grandchildPid, "SIGKILL"); } catch {}
+    }
+  });
+
+  const parentScript = [
+    "const { spawn } = require('node:child_process');",
+    "const gcCode = \"process.on('SIGTERM', () => {}); console.log('child=' + process.pid); setTimeout(() => {}, 30000);\";",
+    "spawn(process.execPath, ['-e', gcCode], { stdio: 'inherit' });",
+    "setTimeout(() => {}, 30000);"
+  ].join("");
+
+  const result = await runCommandStreaming(process.execPath, ["-e", parentScript], {
+    timeout: 800,
+    killGraceMs: 250,
+    onStdoutLine: (line) => {
+      const m = /^child=(\d+)$/.exec(line);
+      if (m) grandchildPid = Number(m[1]);
+    }
+  });
+
+  assert.equal(result.error?.code, "ETIMEDOUT");
+  assert.ok(Number.isFinite(grandchildPid), `expected grandchild pid in stdout, got: ${result.stdout}`);
+  await waitFor(() => !isPidRunningNonZombie(grandchildPid), 5000);
+  assert.equal(isPidRunningNonZombie(grandchildPid), false, "reparented SIGTERM-ignoring descendant should be SIGKILLed");
+});
+
+test("runCommandStreaming kills reparented SIGTERM-ignoring POSIX descendants even with ignored stdio", {
+  skip: process.platform === "win32" && "posix-only"
+}, async (t) => {
+  let grandchildPid = null;
+  t.after(() => {
+    if (Number.isFinite(grandchildPid) && isPidRunningNonZombie(grandchildPid)) {
+      try { process.kill(grandchildPid, "SIGKILL"); } catch {}
+    }
+  });
+
+  const parentScript = [
+    "const { spawn } = require('node:child_process');",
+    "const gcCode = \"process.on('SIGTERM', () => {}); setTimeout(() => {}, 30000);\";",
+    "const g = spawn(process.execPath, ['-e', gcCode], { stdio: 'ignore' });",
+    "console.log('child=' + g.pid);",
+    "setTimeout(() => {}, 30000);"
+  ].join("");
+
+  const result = await runCommandStreaming(process.execPath, ["-e", parentScript], {
+    timeout: 800,
+    killGraceMs: 250,
+    onStdoutLine: (line) => {
+      const m = /^child=(\d+)$/.exec(line);
+      if (m) grandchildPid = Number(m[1]);
+    }
+  });
+
+  assert.equal(result.error?.code, "ETIMEDOUT");
+  assert.ok(Number.isFinite(grandchildPid), `expected grandchild pid in stdout, got: ${result.stdout}`);
+  await waitFor(() => !isPidRunningNonZombie(grandchildPid), 5000);
+  assert.equal(isPidRunningNonZombie(grandchildPid), false, "descendant with stdio:ignore should be terminated");
+});
+
+test("runCommandStreaming enforces maxBuffer with ENOBUFS", async () => {
+  const result = await runCommandStreaming(
+    process.execPath,
+    ["-e", "process.stdout.write('x'.repeat(2048));"],
+    { maxBuffer: 256 }
+  );
+  assert.equal(result.error?.code, "ENOBUFS");
+  assert.notEqual(result.status, 0);
+});
+
+test("runCommandStreaming ignores EPIPE when child exits before reading stdin", async () => {
+  const bigPrompt = "hello ".repeat(20_000);
+  const result = await runCommandStreaming(process.execPath, ["-e", "process.exit(0);"], {
+    input: bigPrompt
+  });
+  assert.equal(result.status, 0);
+  assert.equal(result.error, null);
+});
+
+test("runCommandStreaming resolves cleanly with ENOENT on missing executable", async () => {
+  const result = await runCommandStreaming("definitely-missing-agy-binary-xyz-999", []);
+  assert.equal(result.status, 1);
+  assert.ok(result.error, "missing executable reports error without throwing");
 });

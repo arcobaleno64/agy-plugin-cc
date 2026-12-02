@@ -1,7 +1,8 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
+import { StringDecoder } from "node:string_decoder";
 
 // This is not a reliable cmd.exe escaper: embedded quotes toggle cmd's parse
 // state, and backslashes escape quotes for MSVCRT children, not for cmd.exe.
@@ -242,7 +243,7 @@ function computeSpawnTarget(command, env) {
   return null;
 }
 
-export function runCommand(command, args = [], options = {}) {
+function prepareSpawn(command, args = [], options = {}) {
   let spawnCommand = command;
   let spawnArgs = args;
   let shell = options.shell ?? (process.platform === "win32" && !path.isAbsolute(command));
@@ -283,6 +284,12 @@ export function runCommand(command, args = [], options = {}) {
   // them.
   const env = shell ? { ...(options.env ?? process.env), NoDefaultCurrentDirectoryInExePath: "1" } : options.env;
 
+  return { safeCommand, safeArgs, shell, env };
+}
+
+export function runCommand(command, args = [], options = {}) {
+  const { safeCommand, safeArgs, shell, env } = prepareSpawn(command, args, options);
+
   const result = spawnSync(safeCommand, safeArgs, {
     cwd: options.cwd,
     env,
@@ -308,6 +315,325 @@ export function runCommand(command, args = [], options = {}) {
     stderr: result.stderr ?? "",
     error: result.error ?? null
   };
+}
+
+function collectPosixDescendantPids(rootPids) {
+  if (process.platform === "win32") {
+    return [];
+  }
+  const roots = (Array.isArray(rootPids) ? rootPids : [rootPids]).filter((pid) => Number.isFinite(pid));
+  if (roots.length === 0) {
+    return [];
+  }
+  const listing = runCommand("ps", ["-eo", "pid=,ppid="]);
+  if (listing.error || listing.status !== 0) {
+    return [];
+  }
+  const byParent = new Map();
+  for (const line of String(listing.stdout ?? "").split(/\r?\n/)) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length < 2) {
+      continue;
+    }
+    const pid = Number(parts[0]);
+    const ppid = Number(parts[1]);
+    if (!Number.isFinite(pid) || !Number.isFinite(ppid)) {
+      continue;
+    }
+    let children = byParent.get(ppid);
+    if (!children) {
+      children = [];
+      byParent.set(ppid, children);
+    }
+    children.push(pid);
+  }
+  const descendants = [];
+  const visited = new Set(roots);
+  function visit(parentPid) {
+    for (const childPid of byParent.get(parentPid) ?? []) {
+      if (visited.has(childPid)) {
+        continue;
+      }
+      visited.add(childPid);
+      visit(childPid);
+      descendants.push(childPid);
+    }
+  }
+  for (const rootPid of roots) {
+    visit(rootPid);
+  }
+  return descendants;
+}
+
+export function runCommandStreaming(command, args = [], options = {}) {
+  const { safeCommand, safeArgs, shell, env } = prepareSpawn(command, args, options);
+  const maxBuffer = options.maxBuffer != null ? options.maxBuffer : null;
+  const timeoutMs = options.timeout != null && options.timeout > 0 ? options.timeout : null;
+  const killGraceMs = options.killGraceMs != null && options.killGraceMs >= 0 ? options.killGraceMs : 2000;
+  const onStdoutLine = typeof options.onStdoutLine === "function" ? options.onStdoutLine : null;
+  const startedAt = new Date(Date.now() - 2_000).toISOString();
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let killing = false;
+    let timeoutTimer = null;
+    let killTimer = null;
+    let terminalError = null;
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let stdout = "";
+    let stderr = "";
+    let lineBuffer = "";
+    const stdoutDecoder = new StringDecoder("utf8");
+    const stderrDecoder = new StringDecoder("utf8");
+
+    const emitLine = (line) => {
+      if (!onStdoutLine) {
+        return;
+      }
+      try {
+        onStdoutLine(line);
+      } catch {
+        // Progress callback failures must not disrupt child stream collection.
+      }
+    };
+
+    const flushStdoutLines = (includePartial) => {
+      let newlineIdx;
+      while ((newlineIdx = lineBuffer.indexOf("\n")) !== -1) {
+        const rawLine = lineBuffer.slice(0, newlineIdx);
+        lineBuffer = lineBuffer.slice(newlineIdx + 1);
+        emitLine(rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine);
+      }
+      if (includePartial && lineBuffer.length > 0) {
+        const finalLine = lineBuffer.endsWith("\r") ? lineBuffer.slice(0, -1) : lineBuffer;
+        lineBuffer = "";
+        if (finalLine.length > 0) {
+          emitLine(finalLine);
+        }
+      }
+    };
+
+    let child;
+    try {
+      child = spawn(safeCommand, safeArgs, {
+        cwd: options.cwd,
+        env,
+        stdio: options.stdio ?? "pipe",
+        shell,
+        windowsHide: true,
+      });
+    } catch (error) {
+      resolve({
+        command,
+        args,
+        status: 1,
+        signal: null,
+        stdout: "",
+        stderr: "",
+        error,
+      });
+      return;
+    }
+
+    let posixDescendants = [];
+    let escalationDone = false;
+    let pendingClose = null;
+    const killChild = () => {
+      if (killing || settled) {
+        return;
+      }
+      killing = true;
+      if (process.platform === "win32") {
+        try {
+          if (child.pid) {
+            terminateProcessTree(child.pid, { notBefore: startedAt });
+          } else {
+            child.kill("SIGTERM");
+          }
+        } catch {
+          try {
+            child.kill("SIGTERM");
+          } catch {}
+        }
+      } else {
+        // Capture descendants before signaling the direct child: if the child exits
+        // on SIGTERM while a grandchild ignores SIGTERM, that grandchild is reparented
+        // before the grace timer fires and re-enumeration alone would miss it.
+        posixDescendants = collectPosixDescendantPids(child.pid);
+        for (const descPid of posixDescendants) {
+          try {
+            process.kill(descPid, "SIGTERM");
+          } catch {}
+        }
+        try {
+          child.kill("SIGTERM");
+        } catch {}
+      }
+      killTimer = setTimeout(() => {
+        if (settled) {
+          return;
+        }
+        if (process.platform === "win32") {
+          try {
+            if (child.pid) {
+              terminateProcessTree(child.pid, { notBefore: startedAt });
+            } else {
+              child.kill("SIGKILL");
+            }
+          } catch {
+            try {
+              child.kill("SIGKILL");
+            } catch {}
+          }
+        } else {
+          const remainingDescendants = new Set([
+            ...collectPosixDescendantPids([child.pid, ...posixDescendants]),
+            ...posixDescendants,
+          ]);
+          for (const descPid of remainingDescendants) {
+            try {
+              process.kill(descPid, "SIGKILL");
+            } catch {}
+          }
+          try {
+            child.kill("SIGKILL");
+          } catch {}
+        }
+        try {
+          child.stdin?.destroy();
+        } catch {}
+        try {
+          child.stdout?.destroy();
+        } catch {}
+        try {
+          child.stderr?.destroy();
+        } catch {}
+        escalationDone = true;
+        finish(
+          pendingClose ? pendingClose.code : child.exitCode,
+          pendingClose ? pendingClose.signal : (child.signalCode ?? "SIGKILL")
+        );
+      }, killGraceMs);
+    };
+
+    const finish = (code, signal) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+      if (killTimer) {
+        clearTimeout(killTimer);
+        killTimer = null;
+      }
+
+      const trailingStdout = stdoutDecoder.end();
+      if (trailingStdout) {
+        stdout += trailingStdout;
+        lineBuffer += trailingStdout;
+      }
+      const trailingStderr = stderrDecoder.end();
+      if (trailingStderr) {
+        stderr += trailingStderr;
+      }
+      flushStdoutLines(true);
+
+      resolve({
+        command,
+        args,
+        status: terminalError ? (code && code !== 0 ? code : 1) : (code ?? (signal ? 1 : 0)),
+        signal: signal ?? null,
+        stdout,
+        stderr,
+        error: terminalError ?? null,
+      });
+    };
+
+    if (timeoutMs != null) {
+      timeoutTimer = setTimeout(() => {
+        if (!terminalError) {
+          const err = new Error(`Command timed out after ${timeoutMs}ms`);
+          err.code = "ETIMEDOUT";
+          terminalError = err;
+        }
+        killChild();
+      }, timeoutMs);
+    }
+
+    if (child.stdin) {
+      child.stdin.on("error", () => {
+        // Ignore EPIPE when the child exits before consuming all stdin.
+      });
+      if (options.input != null) {
+        child.stdin.end(options.input);
+      } else {
+        child.stdin.end();
+      }
+    }
+
+    child.stdout?.on("data", (chunk) => {
+      if (settled || killing) {
+        return;
+      }
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      stdoutBytes += buf.length;
+      if (maxBuffer != null && stdoutBytes > maxBuffer) {
+        if (!terminalError) {
+          const err = new Error(`stdout maxBuffer length (${maxBuffer}) exceeded`);
+          err.code = "ENOBUFS";
+          terminalError = err;
+        }
+        killChild();
+        return;
+      }
+      const text = stdoutDecoder.write(buf);
+      stdout += text;
+      lineBuffer += text;
+      flushStdoutLines(false);
+    });
+
+    child.stderr?.on("data", (chunk) => {
+      if (settled || killing) {
+        return;
+      }
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      stderrBytes += buf.length;
+      if (maxBuffer != null && stderrBytes > maxBuffer) {
+        if (!terminalError) {
+          const err = new Error(`stderr maxBuffer length (${maxBuffer}) exceeded`);
+          err.code = "ENOBUFS";
+          terminalError = err;
+        }
+        killChild();
+        return;
+      }
+      stderr += stderrDecoder.write(buf);
+    });
+
+    child.on("error", (err) => {
+      if (!terminalError) {
+        terminalError = err;
+      }
+      finish(null, null);
+    });
+
+    child.on("close", (code, signal) => {
+      if (
+        killing &&
+        !escalationDone &&
+        process.platform !== "win32" &&
+        posixDescendants.some((descPid) => isPidAlive(descPid))
+      ) {
+        pendingClose = { code, signal };
+        return;
+      }
+      finish(code, signal);
+    });
+  });
 }
 
 export function runCommandChecked(command, args = [], options = {}) {

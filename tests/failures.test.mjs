@@ -204,6 +204,14 @@ test("classifyCliFailure identifies invalid JSON", () => {
   assert.equal(failure.retryable, true);
 });
 
+test("classifyCliFailure marks AGY invalid --json-schema startup rejections non-retryable", () => {
+  const stderr = 'Error: invalid --json-schema: failed to read schema file "/tmp/missing.json": no such file or directory\n';
+  const failure = classifyCliFailure({ invalidJson: true, noOutput: true, status: 1, stderr });
+  assert.equal(failure.category, "invalid-json");
+  assert.equal(failure.retryable, false);
+  assert.match(failure.detail ?? "", /invalid --json-schema/);
+});
+
 test("classifyCliFailure identifies transcript recovery failures", () => {
   assert.equal(classifyCliFailure({ transcriptReason: "no transcript file found" }).category, "transcript-missing");
   assert.equal(classifyCliFailure({ transcriptReason: "2 new dirs appeared; picked newest by mtime" }).category, "transcript-ambiguous");
