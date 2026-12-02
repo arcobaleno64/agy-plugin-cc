@@ -39,7 +39,7 @@ Every prompt, on both engines, travels on child-process `stdin` (piped through
 `spawnSync` via `runCommand` for Gemini and probes) and never enters `argv`
 (`buildCliArgs`, `scripts/lib/engine.mjs`; `scripts/lib/gemini.mjs`). Live AGY
 progress events strip directory prefixes down to basenames and omit search
-queries and raw file contents before writing job status or log lines. AGY below
+queries, shell command arguments, and raw file contents before writing job status or log lines. AGY below
 1.1.12 is refused at engine detection (`AGY_MINIMUM_VERSION`, `scripts/lib/engine.mjs`), so the historical `< 1.1.2`
 positional prompt fallback no longer exists; the optional zero-turn login probe
 (`probeAgyLogin`, `scripts/lib/gemini.mjs`) passes only the fixed literal `-p /quota`.

@@ -317,11 +317,55 @@ export function runCommand(command, args = [], options = {}) {
   };
 }
 
+function collectPosixDescendantPids(rootPid) {
+  if (process.platform === "win32" || !Number.isFinite(rootPid)) {
+    return [];
+  }
+  const listing = runCommand("ps", ["-eo", "pid=,ppid="]);
+  if (listing.error || listing.status !== 0) {
+    return [];
+  }
+  const byParent = new Map();
+  for (const line of String(listing.stdout ?? "").split(/\r?\n/)) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length < 2) {
+      continue;
+    }
+    const pid = Number(parts[0]);
+    const ppid = Number(parts[1]);
+    if (!Number.isFinite(pid) || !Number.isFinite(ppid)) {
+      continue;
+    }
+    let children = byParent.get(ppid);
+    if (!children) {
+      children = [];
+      byParent.set(ppid, children);
+    }
+    children.push(pid);
+  }
+  const descendants = [];
+  const visited = new Set([rootPid]);
+  function visit(parentPid) {
+    for (const childPid of byParent.get(parentPid) ?? []) {
+      if (visited.has(childPid)) {
+        continue;
+      }
+      visited.add(childPid);
+      visit(childPid);
+      descendants.push(childPid);
+    }
+  }
+  visit(rootPid);
+  return descendants;
+}
+
 export function runCommandStreaming(command, args = [], options = {}) {
   const { safeCommand, safeArgs, shell, env } = prepareSpawn(command, args, options);
   const maxBuffer = options.maxBuffer != null ? options.maxBuffer : null;
   const timeoutMs = options.timeout != null && options.timeout > 0 ? options.timeout : null;
+  const killGraceMs = options.killGraceMs != null && options.killGraceMs >= 0 ? options.killGraceMs : 2000;
   const onStdoutLine = typeof options.onStdoutLine === "function" ? options.onStdoutLine : null;
+  const startedAt = new Date(Date.now() - 2_000).toISOString();
 
   return new Promise((resolve) => {
     let settled = false;
@@ -391,16 +435,65 @@ export function runCommandStreaming(command, args = [], options = {}) {
         return;
       }
       killing = true;
-      try {
-        child.kill("SIGTERM");
-      } catch {}
+      if (process.platform === "win32") {
+        try {
+          if (child.pid) {
+            terminateProcessTree(child.pid, { notBefore: startedAt });
+          } else {
+            child.kill("SIGTERM");
+          }
+        } catch {
+          try {
+            child.kill("SIGTERM");
+          } catch {}
+        }
+      } else {
+        for (const descPid of collectPosixDescendantPids(child.pid)) {
+          try {
+            process.kill(descPid, "SIGTERM");
+          } catch {}
+        }
+        try {
+          child.kill("SIGTERM");
+        } catch {}
+      }
       killTimer = setTimeout(() => {
-        if (!settled) {
+        if (settled) {
+          return;
+        }
+        if (process.platform === "win32") {
+          try {
+            if (child.pid) {
+              terminateProcessTree(child.pid, { notBefore: startedAt });
+            } else {
+              child.kill("SIGKILL");
+            }
+          } catch {
+            try {
+              child.kill("SIGKILL");
+            } catch {}
+          }
+        } else {
+          for (const descPid of collectPosixDescendantPids(child.pid)) {
+            try {
+              process.kill(descPid, "SIGKILL");
+            } catch {}
+          }
           try {
             child.kill("SIGKILL");
           } catch {}
         }
-      }, 2000);
+        try {
+          child.stdin?.destroy();
+        } catch {}
+        try {
+          child.stdout?.destroy();
+        } catch {}
+        try {
+          child.stderr?.destroy();
+        } catch {}
+        finish(child.exitCode, child.signalCode ?? "SIGKILL");
+      }, killGraceMs);
       killTimer.unref?.();
     };
 
@@ -432,7 +525,7 @@ export function runCommandStreaming(command, args = [], options = {}) {
       resolve({
         command,
         args,
-        status: code ?? (signal ? 1 : (terminalError ? 1 : 0)),
+        status: terminalError ? (code && code !== 0 ? code : 1) : (code ?? (signal ? 1 : 0)),
         signal: signal ?? null,
         stdout,
         stderr,

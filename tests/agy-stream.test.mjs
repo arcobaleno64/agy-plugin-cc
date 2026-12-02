@@ -956,21 +956,31 @@ test("createAgyStreamReader emits sanitized deduplicated progress events for ini
         state: "ACTIVE",
         step_type: "tool",
         tool_name: "run_command",
-        tool_info: { parameters: { CommandLine: "npm test" } }
+        tool_info: { parameters: { CommandLine: "TOKEN=super-secret npm test /Users/alice/private-repo" } }
       }
     }),
     JSON.stringify({
       event: "step_update",
       step_update: {
         step_index: 5,
+        state: "ACTIVE",
+        step_type: "tool",
+        tool_name: "run_command",
+        tool_info: { parameters: { CommandLine: "rg SHELL_SECRET_QUERY /Users/alice/private-repo" } }
+      }
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 6,
         state: "ERROR",
         step_type: "tool",
         tool_name: "run_command",
         tool_info: { error: { message: "matches user-configured deny rule" } }
       }
     }),
-    JSON.stringify({ event: "step_update", step_update: { step_index: 6, state: "ACTIVE", step_type: "agent_response", text_delta: "Hello" } }),
-    JSON.stringify({ event: "step_update", step_update: { step_index: 6, state: "DONE", step_type: "agent_response", text_delta: " world" } }),
+    JSON.stringify({ event: "step_update", step_update: { step_index: 7, state: "ACTIVE", step_type: "agent_response", text_delta: "Hello" } }),
+    JSON.stringify({ event: "step_update", step_update: { step_index: 7, state: "DONE", step_type: "agent_response", text_delta: " world" } }),
     JSON.stringify({ event: "result", result: { conversation_id: CONV, status: "SUCCESS", finished_reason: "stop", response: "Hello world" } })
   ];
 
@@ -979,7 +989,7 @@ test("createAgyStreamReader emits sanitized deduplicated progress events for ini
   const renderedAll = JSON.stringify(events);
   assert.doesNotMatch(renderedAll, /private-repo/, "host directory segments are stripped to basename");
   assert.doesNotMatch(renderedAll, /C:\\\\secret/, "Windows directory segments are stripped to basename");
-  assert.doesNotMatch(renderedAll, /SUPER_SECRET_TOKEN_123/, "search query is never emitted");
+  assert.doesNotMatch(renderedAll, /SUPER_SECRET_TOKEN_123|SHELL_SECRET_QUERY|super-secret/, "search queries and command arguments/secrets are never emitted");
 
   assert.deepEqual(
     events.map((e) => [e.phase, e.message]),
@@ -988,8 +998,9 @@ test("createAgyStreamReader emits sanitized deduplicated progress events for ini
       ["investigating", "Reading auth.mjs."],
       ["investigating", "Searching workspace."],
       ["editing", "Editing handler.mjs."],
-      ["verifying", "Running npm test."],
-      ["verifying", "AGY tool denied by policy (run_command)."],
+      ["verifying", "Running verification command."],
+      ["running", "Running command."],
+      ["running", "AGY tool denied by policy (run_command)."],
       ["finalizing", "Generating AGY response..."],
       ["finalizing", "AGY result received (SUCCESS, finished_reason=stop)."]
     ]
@@ -1048,7 +1059,7 @@ test("runGeminiTurn and runGeminiReview stream live AGY progress into tracked jo
 
   const preview = readJobProgressPreview(logFile, 10);
   assert.ok(preview.some((line) => line.includes("Reading app.mjs.")));
-  assert.ok(preview.some((line) => line.includes("Running node --test.")));
+  assert.ok(preview.some((line) => line.includes("Running verification command.")));
   assert.ok(preview.some((line) => line.includes("Generating AGY response...")));
 
   const reviewProgress = [];

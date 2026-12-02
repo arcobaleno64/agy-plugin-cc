@@ -44,10 +44,9 @@ const MAX_DENIED_TOOLS = 20;
 const MAX_DENIED_TOOL_NAME_CHARS = 80;
 const MAX_DENIED_TRACKED_KEYS = 500;
 const MAX_DENIED_MESSAGE_CHARS = 240;
-const MAX_PROGRESS_COMMAND_CHARS = 72;
 const MAX_PROGRESS_TRACKED_KEYS = 500;
 
-function shortenText(text, maxChars = MAX_PROGRESS_COMMAND_CHARS) {
+function shortenText(text, maxChars = 40) {
   const normalized = String(text ?? "").replace(/\s+/g, " ").trim();
   if (!normalized) return "";
   if (normalized.length <= maxChars) return normalized;
@@ -127,14 +126,10 @@ function describeToolProgress(step) {
       (typeof params?.commandLine === "string" && params.commandLine) ||
       (typeof params?.command === "string" && params.command) ||
       "";
-    const summary = shortenText(rawCmd, MAX_PROGRESS_COMMAND_CHARS);
-    if (!summary) {
-      return { phase: "running", label: "Running command" };
+    if (rawCmd.trim() && looksLikeVerificationCommand(rawCmd)) {
+      return { phase: "verifying", label: "Running verification command" };
     }
-    return {
-      phase: looksLikeVerificationCommand(summary) ? "verifying" : "running",
-      label: `Running ${summary}`,
-    };
+    return { phase: "running", label: "Running command" };
   }
   if (rawName) {
     return {
