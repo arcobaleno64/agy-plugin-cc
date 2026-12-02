@@ -838,6 +838,38 @@ test("runCommandStreaming terminates descendant holding inherited stdio on timeo
   assert.equal(isPidAlive(grandchildPid), false, "descendant holding inherited stdio should be terminated");
 });
 
+test("runCommandStreaming kills reparented SIGTERM-ignoring POSIX descendants on escalation", {
+  skip: process.platform === "win32" && "posix-only"
+}, async (t) => {
+  let grandchildPid = null;
+  t.after(() => {
+    if (Number.isFinite(grandchildPid) && isPidAlive(grandchildPid)) {
+      try { process.kill(grandchildPid, "SIGKILL"); } catch {}
+    }
+  });
+
+  const parentScript = [
+    "const { spawn } = require('node:child_process');",
+    "const gcCode = \"process.on('SIGTERM', () => {}); console.log('child=' + process.pid); setTimeout(() => {}, 30000);\";",
+    "spawn(process.execPath, ['-e', gcCode], { stdio: 'inherit' });",
+    "setTimeout(() => {}, 30000);"
+  ].join("");
+
+  const result = await runCommandStreaming(process.execPath, ["-e", parentScript], {
+    timeout: 800,
+    killGraceMs: 250,
+    onStdoutLine: (line) => {
+      const m = /^child=(\d+)$/.exec(line);
+      if (m) grandchildPid = Number(m[1]);
+    }
+  });
+
+  assert.equal(result.error?.code, "ETIMEDOUT");
+  assert.ok(Number.isFinite(grandchildPid), `expected grandchild pid in stdout, got: ${result.stdout}`);
+  await waitFor(() => !isPidAlive(grandchildPid), 5000);
+  assert.equal(isPidAlive(grandchildPid), false, "reparented SIGTERM-ignoring descendant should be SIGKILLed");
+});
+
 test("runCommandStreaming enforces maxBuffer with ENOBUFS", async () => {
   const result = await runCommandStreaming(
     process.execPath,

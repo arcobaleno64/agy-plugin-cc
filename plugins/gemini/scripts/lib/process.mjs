@@ -430,6 +430,7 @@ export function runCommandStreaming(command, args = [], options = {}) {
       return;
     }
 
+    let posixDescendants = [];
     const killChild = () => {
       if (killing || settled) {
         return;
@@ -448,7 +449,11 @@ export function runCommandStreaming(command, args = [], options = {}) {
           } catch {}
         }
       } else {
-        for (const descPid of collectPosixDescendantPids(child.pid)) {
+        // Capture descendants before signaling the direct child: if the child exits
+        // on SIGTERM while a grandchild ignores SIGTERM, that grandchild is reparented
+        // before the grace timer fires and re-enumeration alone would miss it.
+        posixDescendants = collectPosixDescendantPids(child.pid);
+        for (const descPid of posixDescendants) {
           try {
             process.kill(descPid, "SIGTERM");
           } catch {}
@@ -474,7 +479,11 @@ export function runCommandStreaming(command, args = [], options = {}) {
             } catch {}
           }
         } else {
-          for (const descPid of collectPosixDescendantPids(child.pid)) {
+          const remainingDescendants = new Set([
+            ...posixDescendants,
+            ...collectPosixDescendantPids(child.pid),
+          ]);
+          for (const descPid of remainingDescendants) {
             try {
               process.kill(descPid, "SIGKILL");
             } catch {}
