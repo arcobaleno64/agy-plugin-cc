@@ -29,7 +29,7 @@ Forwarding rules:
 - Leave model unset by default. Only add `--model` when the user explicitly asks for a specific model.
 - If the user asks for `flash`, map that to `--model flash` — **only when the engine is gemini**.
 - If the user asks for `pro` or `deep`, map that to `--model pro` — **only when the engine is gemini**.
-- `flash` and `pro` are Gemini aliases. On AGY they are refused before spawn (`normalizeAgyRequestedModel` throws), so on `--engine agy` either pass an exact ID from `agy models`, or express the intent as `--effort` instead and leave the model unset.
+- `flash` and `pro` are Gemini aliases. On AGY they are refused before spawn (`normalizeAgyRequestedModel` throws), so on `--engine agy` pass an exact or base ID from `agy models` (AGY 1.3.4+ accepts base names such as `gemini-4-neon` paired with `--effort`), or express the intent with `--effort` (`low`, `medium`, `high`, or `xhigh` on supporting AGY 1.5+ model families; Gemini `none`/`minimal` tiers remain Gemini-only).
 - If the user asks for a concrete model name such as `gemini-2.5-pro`, pass it through with `--model`.
 - Treat `--effort <value>`, `--model <value>` and `--timeout <value>` as runtime controls and do not include them in the task text you pass through.
 - Do NOT add `--write` unless the user asked for edits. Add `--write` only when the request is clearly to change files — "fix", "implement", "refactor", "apply" — and not when it is to investigate, diagnose, review, explain, or research.

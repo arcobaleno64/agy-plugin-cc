@@ -4,7 +4,7 @@ Use these as starting templates for Gemini task prompts or other Gemini/AGY prom
 Copy the smallest recipe that fits the task, then trim anything you do not need.
 In `gemini:gemini-rescue`, run diagnosis and fix-oriented recipes in read-only mode by default, and add `--write` only when the user explicitly asked for edits.
 
-For the **gemini** engine, pick capability with `--effort` (or an explicit `--model`). For **AGY**, pass an exact `agy models` ID via `--model` or a native effort tier (`low`, `medium`, or `high`) via `--effort` (never both), and lean on a tight prompt contract instead of Gemini engine model aliases.
+For the **gemini** engine, pick capability with `--effort` (or an explicit `--model`). For **AGY**, pass an exact `agy models` ID via `--model`, a native effort tier (`low`, `medium`, `high`, or `xhigh` on supporting AGY 1.5+ families) via `--effort`, or a base model name (AGY 1.3.4+) paired with `--effort`, and lean on a tight prompt contract instead of Gemini engine model aliases.
 
 ## Diagnosis
 

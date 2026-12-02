@@ -70,7 +70,7 @@ Probed on this machine (gemini CLI **0.44.1**, then-current on npm), 2026-06-02:
 | **`gemini-3.5-pro`** | ❌ **404** | Not served by this CLI version in this probe |
 
 - **AGY (antigravity 1.0.4)** exposed **no `--model`/`--effort`** flag in the original 2026-06-02 probe. By 2026-07-06, local AGY 1.0.16 exposed `--model` and `agy models`.
-  **Superseded since — current behavior (verified on AGY 1.1.12, 2026-08-12):** the plugin forwards both. `--effort <low|medium|high>` is passed to AGY natively, and `--model` is passed through as an exact AGY model id from `agy models`. What it still does *not* do is translate Gemini aliases into AGY ids — `flash` and `pro` are Gemini aliases only — and the two flags cannot be combined, because the AGY model ids reject the pairing. The 1.1.10 gate that used to guard this is gone: below that version AGY accepted `--model`/`--effort` and then ignored them in headless runs, and the 1.1.12 floor now refuses those versions outright, so the selection is always applied rather than silently falling back to the persisted model.
+  **Superseded since (AGY 1.1.12 baseline, 2026-08-12; updated 2026-12-02 on AGY 1.5.21):** on AGY 1.1.12 the plugin forwarded `--effort <low|medium|high>` or an exact `agy models` `--model` mutually exclusively. Since AGY 1.3.4+ accepts base model names paired with `--effort` and AGY 1.5+ exposes `xhigh` on supporting model families (verified on AGY 1.5.21: `--model gemini-4-neon --effort xhigh` succeeds end-to-end while incompatible pairs fail at `num_turns: 0` with `invalid model selection`), the plugin now forwards `low|medium|high|xhigh` and allows pairing `--model` with `--effort`, while still rejecting Gemini aliases and `none`/`minimal` effort tiers. The 1.1.10 gate that used to guard this is gone: below 1.1.12 AGY accepted `--model`/`--effort` and ignored them in headless runs, and the 1.1.12 floor now refuses those versions outright.
 - **AGY's own model listing, read 2026-11-27 on AGY 1.5.18.** `agy models` returns 27 ids:
 
   | Family | Ids |
@@ -88,8 +88,11 @@ Probed on this machine (gemini CLI **0.44.1**, then-current on npm), 2026-06-02:
   Orchestrator ids are new; **3.7 Flash, 3.6 Flash and 3.1 Pro are gone**; the
   Claude 4.6 ids (`claude-sonnet-4-6`, `claude-opus-4-6-thinking`) are replaced by
   Claude 5.5 ids with `-low`/`-medium`/`-high` suffixes. Two shape changes: some
-  families now expose an `-xhigh` id, although native `--effort` still accepts
-  only `low|medium|high`; and the Orchestrator ids carry no effort suffix. Any
+  families now expose an `-xhigh` id, and since AGY 1.3.4+ / 1.5.x (verified on
+  1.5.21, 2026-12-02), base family ids accept `--effort` directly (including
+  `xhigh` on Gemini 4 Neon and Hydrogen) while the Orchestrator ids carry no
+  effort suffix and reject `--effort`. Accordingly, the plugin now allows
+  `low|medium|high|xhigh` and pairing `--model` with `--effort`. Any
   example in this repo that names a 3.x id (or a Claude 4.6 id) is an
   illustration of the shape, not a current id — run `agy models`. Not checked:
   whether each id actually serves a request (this is the listing, not a per-id

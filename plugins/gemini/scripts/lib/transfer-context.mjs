@@ -247,10 +247,6 @@ export function collectGitContext(cwd = process.cwd()) {
 }
 
 export function buildTransferSnapshot({ engine = 'auto', model = null, effort = null, instructions = '', cwd = process.cwd() }) {
-  if (model && effort) {
-    throw new Error('Model selection and reasoning effort are mutually exclusive; specify either --model or --effort, not both.');
-  }
-
   const gitContext = collectGitContext(cwd);
 
   if (!gitContext.hasChanges && !instructions.trim()) {

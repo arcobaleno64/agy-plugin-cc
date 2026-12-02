@@ -29,7 +29,7 @@ Command selection:
 - If the forwarded request includes `--model`, normalize aliases and pass it through.
 - If the forwarded request includes `--effort`, pass it through to `task`.
 - If the forwarded request includes `--timeout <seconds>`, pass it through to `task`. Whole seconds, 30 to 3600. It bounds both the run's duration and the amount of output it can emit before being killed.
-- `--effort` accepted values: Gemini engine accepts `none`, `minimal`, `low`, `medium`, `high`, `xhigh`; AGY engine accepts only `low`, `medium`, `high`.
+- `--effort` accepted values: Gemini engine accepts `none`, `minimal`, `low`, `medium`, `high`, `xhigh`; AGY engine accepts `low`, `medium`, `high`, `xhigh` (`xhigh` requires a supporting AGY 1.5+ model family).
 - `--resume`: add `--resume-last`, even if the request text is ambiguous.
 - `--fresh`: use a fresh `task` run, do not add `--resume-last`.
 - `task --resume-last`: for "keep going", "resume", "apply the top fix", or "dig deeper".
@@ -41,7 +41,7 @@ Engine routing:
   and authenticated with valid credentials, otherwise AGY).
 - Force AGY: add `--engine agy`.
 - Force Gemini CLI: add `--engine gemini`.
-- Note for AGY engine: `--model` takes an exact model ID from `agy models` or `--effort` accepts `low`, `medium`, or `high`; the two cannot be combined, and Gemini model aliases are rejected for AGY.
+- Note for AGY engine: `--model` takes an exact model ID from `agy models` or a base model name (AGY 1.3.4+) and can be paired with `--effort` (`low`, `medium`, `high`, or `xhigh` on supporting AGY 1.5+ models); Gemini model aliases and `none`/`minimal` efforts are rejected for AGY.
 
 Safety rules:
 - Read-only is the default in `gemini:gemini-rescue`; add `--write` only when the user explicitly asked for edits.

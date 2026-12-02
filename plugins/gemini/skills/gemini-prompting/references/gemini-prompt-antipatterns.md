@@ -100,19 +100,19 @@ If a point is an inference, label it clearly.
 </grounding_rules>
 ```
 
-## Expecting plugin `--model` / `--effort` to control AGY (AGY-specific)
+## Expecting Gemini aliases or unsupported model/effort pairs on AGY (AGY-specific)
 
 Bad:
 
 ```text
-Use --engine agy --model pro --effort high or combine --model with --effort when targeting AGY.
+Use --engine agy --model pro --effort xhigh or --engine agy --effort minimal when targeting AGY.
 ```
 
 Better:
-- For AGY, pass an exact model ID from `agy models` via `--model`, or a native effort tier (`low`, `medium`, or `high`) via `--effort`, but never both.
-- Use Gemini model aliases (such as `pro` or `flash`) only with `--engine gemini`, as AGY requires exact model IDs.
+- For AGY, pass an exact ID from `agy models` via `--model`, a native effort tier (`low`, `medium`, `high`, or `xhigh` on supporting AGY 1.5+ model families) via `--effort`, or a base model name (AGY 1.3.4+) paired with a compatible `--effort`.
+- Use Gemini model aliases (such as `pro` or `flash`) and `none`/`minimal` effort tiers only with `--engine gemini`, as AGY rejects them.
 
-Explanation: AGY encodes the effort tier into the model ID when `--model` is supplied, so passing `--model` together with `--effort` is refused before spawn. Additionally, Gemini engine aliases such as `pro` are rejected by `normalizeAgyRequestedModel` when targeting AGY. The correct usage is an exact ID from `agy models`, or a native `--effort` of `low`, `medium` or `high`, but not both.
+Explanation: Gemini engine aliases such as `pro` are rejected by `normalizeAgyRequestedModel`, and `none`/`minimal` are rejected by `normalizeAgyEffort`, when targeting AGY. AGY 1.3.4+ accepts base model names paired with `--effort` (and `xhigh` on supporting AGY 1.5+ families), while AGY itself rejects incompatible `(model, effort)` combinations such as a suffixed ID paired with a conflicting effort or an effort tier the model family does not offer.
 
 ## Expecting AGY to return output on stdout (AGY-specific)
 

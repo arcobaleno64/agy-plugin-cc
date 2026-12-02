@@ -28,7 +28,7 @@ Model selection guidance (`<model_selection>` block):
 - Debug or fix tasks → `--effort high` (→ gemini-3.1-pro-preview)
 - Research or review tasks → `--effort medium` (→ gemini-3-flash-preview)
 - Quick formatting or structure tasks → `--effort low` (→ gemini-3-flash-preview)
-- AGY engine: `--model` takes an exact model id as listed by `agy models`; `--effort` takes a native `low`, `medium`, or `high`; the two are mutually exclusive; and Gemini aliases are rejected for AGY.
+- AGY engine: `--model` takes an exact model id as listed by `agy models` or a base model name (AGY 1.3.4+); `--effort` takes a native `low`, `medium`, `high`, or `xhigh` (`xhigh` requires a supporting AGY 1.5+ model family); `--model` and `--effort` may be combined when the target model supports that tier; Gemini aliases and `none`/`minimal` efforts are rejected for AGY.
 
 When to add blocks:
 - Coding or debugging: add `completeness_contract`, `verification_loop`, and `missing_context_gating`.

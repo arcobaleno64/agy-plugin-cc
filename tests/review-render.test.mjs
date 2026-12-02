@@ -73,3 +73,15 @@ for (const name of ["review.md", "adversarial-review.md"]) {
     assert.doesNotMatch(src, /what_can_go_wrong/);
   });
 }
+
+test("plugin review-output.schema.json parses as object root and matches bench schema structurally", () => {
+  const pluginSchema = JSON.parse(
+    fs.readFileSync(path.join(ROOT, "plugins", "gemini", "schemas", "review-output.schema.json"), "utf8")
+  );
+  const benchSchema = JSON.parse(
+    fs.readFileSync(path.join(ROOT, "bench", "review-output.schema.json"), "utf8")
+  );
+  assert.equal(pluginSchema.type, "object");
+  const { $comment: _ignoredComment, ...benchWithoutComment } = benchSchema;
+  assert.deepEqual(pluginSchema, benchWithoutComment);
+});

@@ -15,6 +15,7 @@ import {
   resolveBinaryPath,
   resolveNodeShimEntry,
   runCommand,
+  runCommandStreaming,
   quoteForWindowsShell,
   resetSpawnTargetCacheForTesting
 } from "../plugins/gemini/scripts/lib/process.mjs";
@@ -755,4 +756,76 @@ test("a cancel kills a real engine the tree walk never saw", {
   // that it cannot.
   await waitFor(() => !isPidAlive(childPid), 10_000);
   assert.equal(isPidAlive(childPid), false);
+});
+
+test("runCommandStreaming delivers incremental UTF-8 lines before child exit and flushes trailing line", async () => {
+  const seen = [];
+  let sawFirstBeforeExit = false;
+  const script = [
+    "process.stdout.write('{\"step\":1}\\n');",
+    "setTimeout(() => {",
+    "  process.stdout.write(Buffer.from('{\"msg\":\"繁體'));",
+    "  setTimeout(() => {",
+    "    process.stdout.write(Buffer.from('中文\"}\\n{\"tail\":true}'));",
+    "  }, 25);",
+    "}, 80);"
+  ].join("");
+
+  let exited = false;
+  const resultPromise = runCommandStreaming(process.execPath, ["-e", script], {
+    onStdoutLine: (line) => {
+      if (seen.length === 0 && !exited) {
+        sawFirstBeforeExit = true;
+      }
+      seen.push(line);
+    }
+  });
+  await waitFor(() => seen.length >= 1, 2000, 10);
+  assert.equal(seen.length, 1, "first line arrived before delayed second chunk");
+  assert.equal(sawFirstBeforeExit, true);
+
+  const result = await resultPromise;
+  exited = true;
+  assert.equal(result.status, 0);
+  assert.equal(result.error, null);
+  assert.deepEqual(seen, ['{"step":1}', '{"msg":"繁體中文"}', '{"tail":true}']);
+  assert.equal(result.stdout, '{"step":1}\n{"msg":"繁體中文"}\n{"tail":true}');
+});
+
+test("runCommandStreaming enforces timeout with ETIMEDOUT while preserving already streamed lines", async () => {
+  const seen = [];
+  const script = "console.log('line-1'); setTimeout(() => {}, 5000);";
+  const result = await runCommandStreaming(process.execPath, ["-e", script], {
+    timeout: 150,
+    onStdoutLine: (line) => seen.push(line)
+  });
+  assert.equal(result.error?.code, "ETIMEDOUT");
+  assert.notEqual(result.status, 0);
+  assert.deepEqual(seen, ["line-1"]);
+  assert.match(result.stdout, /line-1/);
+});
+
+test("runCommandStreaming enforces maxBuffer with ENOBUFS", async () => {
+  const result = await runCommandStreaming(
+    process.execPath,
+    ["-e", "process.stdout.write('x'.repeat(2048));"],
+    { maxBuffer: 256 }
+  );
+  assert.equal(result.error?.code, "ENOBUFS");
+  assert.notEqual(result.status, 0);
+});
+
+test("runCommandStreaming ignores EPIPE when child exits before reading stdin", async () => {
+  const bigPrompt = "hello ".repeat(20_000);
+  const result = await runCommandStreaming(process.execPath, ["-e", "process.exit(0);"], {
+    input: bigPrompt
+  });
+  assert.equal(result.status, 0);
+  assert.equal(result.error, null);
+});
+
+test("runCommandStreaming resolves cleanly with ENOENT on missing executable", async () => {
+  const result = await runCommandStreaming("definitely-missing-agy-binary-xyz-999", []);
+  assert.equal(result.status, 1);
+  assert.ok(result.error, "missing executable reports error without throwing");
 });

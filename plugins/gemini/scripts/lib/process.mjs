@@ -1,7 +1,8 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
+import { StringDecoder } from "node:string_decoder";
 
 // This is not a reliable cmd.exe escaper: embedded quotes toggle cmd's parse
 // state, and backslashes escape quotes for MSVCRT children, not for cmd.exe.
@@ -242,7 +243,7 @@ function computeSpawnTarget(command, env) {
   return null;
 }
 
-export function runCommand(command, args = [], options = {}) {
+function prepareSpawn(command, args = [], options = {}) {
   let spawnCommand = command;
   let spawnArgs = args;
   let shell = options.shell ?? (process.platform === "win32" && !path.isAbsolute(command));
@@ -283,6 +284,12 @@ export function runCommand(command, args = [], options = {}) {
   // them.
   const env = shell ? { ...(options.env ?? process.env), NoDefaultCurrentDirectoryInExePath: "1" } : options.env;
 
+  return { safeCommand, safeArgs, shell, env };
+}
+
+export function runCommand(command, args = [], options = {}) {
+  const { safeCommand, safeArgs, shell, env } = prepareSpawn(command, args, options);
+
   const result = spawnSync(safeCommand, safeArgs, {
     cwd: options.cwd,
     env,
@@ -308,6 +315,203 @@ export function runCommand(command, args = [], options = {}) {
     stderr: result.stderr ?? "",
     error: result.error ?? null
   };
+}
+
+export function runCommandStreaming(command, args = [], options = {}) {
+  const { safeCommand, safeArgs, shell, env } = prepareSpawn(command, args, options);
+  const maxBuffer = options.maxBuffer != null ? options.maxBuffer : null;
+  const timeoutMs = options.timeout != null && options.timeout > 0 ? options.timeout : null;
+  const onStdoutLine = typeof options.onStdoutLine === "function" ? options.onStdoutLine : null;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let killing = false;
+    let timeoutTimer = null;
+    let killTimer = null;
+    let terminalError = null;
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let stdout = "";
+    let stderr = "";
+    let lineBuffer = "";
+    const stdoutDecoder = new StringDecoder("utf8");
+    const stderrDecoder = new StringDecoder("utf8");
+
+    const emitLine = (line) => {
+      if (!onStdoutLine) {
+        return;
+      }
+      try {
+        onStdoutLine(line);
+      } catch {
+        // Progress callback failures must not disrupt child stream collection.
+      }
+    };
+
+    const flushStdoutLines = (includePartial) => {
+      let newlineIdx;
+      while ((newlineIdx = lineBuffer.indexOf("\n")) !== -1) {
+        const rawLine = lineBuffer.slice(0, newlineIdx);
+        lineBuffer = lineBuffer.slice(newlineIdx + 1);
+        emitLine(rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine);
+      }
+      if (includePartial && lineBuffer.length > 0) {
+        const finalLine = lineBuffer.endsWith("\r") ? lineBuffer.slice(0, -1) : lineBuffer;
+        lineBuffer = "";
+        if (finalLine.length > 0) {
+          emitLine(finalLine);
+        }
+      }
+    };
+
+    let child;
+    try {
+      child = spawn(safeCommand, safeArgs, {
+        cwd: options.cwd,
+        env,
+        stdio: options.stdio ?? "pipe",
+        shell,
+        windowsHide: true,
+      });
+    } catch (error) {
+      resolve({
+        command,
+        args,
+        status: 1,
+        signal: null,
+        stdout: "",
+        stderr: "",
+        error,
+      });
+      return;
+    }
+
+    const killChild = () => {
+      if (killing || settled) {
+        return;
+      }
+      killing = true;
+      try {
+        child.kill("SIGTERM");
+      } catch {}
+      killTimer = setTimeout(() => {
+        if (!settled) {
+          try {
+            child.kill("SIGKILL");
+          } catch {}
+        }
+      }, 2000);
+      killTimer.unref?.();
+    };
+
+    const finish = (code, signal) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+      if (killTimer) {
+        clearTimeout(killTimer);
+        killTimer = null;
+      }
+
+      const trailingStdout = stdoutDecoder.end();
+      if (trailingStdout) {
+        stdout += trailingStdout;
+        lineBuffer += trailingStdout;
+      }
+      const trailingStderr = stderrDecoder.end();
+      if (trailingStderr) {
+        stderr += trailingStderr;
+      }
+      flushStdoutLines(true);
+
+      resolve({
+        command,
+        args,
+        status: code ?? (signal ? 1 : (terminalError ? 1 : 0)),
+        signal: signal ?? null,
+        stdout,
+        stderr,
+        error: terminalError ?? null,
+      });
+    };
+
+    if (timeoutMs != null) {
+      timeoutTimer = setTimeout(() => {
+        if (!terminalError) {
+          const err = new Error(`Command timed out after ${timeoutMs}ms`);
+          err.code = "ETIMEDOUT";
+          terminalError = err;
+        }
+        killChild();
+      }, timeoutMs);
+    }
+
+    if (child.stdin) {
+      child.stdin.on("error", () => {
+        // Ignore EPIPE when the child exits before consuming all stdin.
+      });
+      if (options.input != null) {
+        child.stdin.end(options.input);
+      } else {
+        child.stdin.end();
+      }
+    }
+
+    child.stdout?.on("data", (chunk) => {
+      if (settled || killing) {
+        return;
+      }
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      stdoutBytes += buf.length;
+      if (maxBuffer != null && stdoutBytes > maxBuffer) {
+        if (!terminalError) {
+          const err = new Error(`stdout maxBuffer length (${maxBuffer}) exceeded`);
+          err.code = "ENOBUFS";
+          terminalError = err;
+        }
+        killChild();
+        return;
+      }
+      const text = stdoutDecoder.write(buf);
+      stdout += text;
+      lineBuffer += text;
+      flushStdoutLines(false);
+    });
+
+    child.stderr?.on("data", (chunk) => {
+      if (settled || killing) {
+        return;
+      }
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      stderrBytes += buf.length;
+      if (maxBuffer != null && stderrBytes > maxBuffer) {
+        if (!terminalError) {
+          const err = new Error(`stderr maxBuffer length (${maxBuffer}) exceeded`);
+          err.code = "ENOBUFS";
+          terminalError = err;
+        }
+        killChild();
+        return;
+      }
+      stderr += stderrDecoder.write(buf);
+    });
+
+    child.on("error", (err) => {
+      if (!terminalError) {
+        terminalError = err;
+      }
+      finish(null, null);
+    });
+
+    child.on("close", (code, signal) => {
+      finish(code, signal);
+    });
+  });
 }
 
 export function runCommandChecked(command, args = [], options = {}) {

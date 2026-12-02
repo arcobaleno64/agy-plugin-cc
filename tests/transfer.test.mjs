@@ -103,13 +103,28 @@ test('pruneOldTransfers keeps only maxKeep latest JSON files', (t) => {
   assert.equal(remaining.length, 20);
 });
 
-test('buildTransferSnapshot enforces model and effort exclusivity', (t) => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'transfer-excl-test-'));
+test('buildTransferSnapshot and transfer CLI allow combining model and effort xhigh', (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'transfer-pair-test-'));
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
-  assert.throws(() => {
-    buildTransferSnapshot({ cwd: tmpDir, model: 'gemini-3.5-pro', effort: 'high', instructions: 'test' });
-  }, /specify either --model or --effort, not both/);
+  const { snapshot, snapshotPath } = buildTransferSnapshot({
+    cwd: tmpDir,
+    model: 'gemini-4-neon',
+    effort: 'xhigh',
+    engine: 'agy',
+    instructions: 'test pairing'
+  });
+
+  assert.equal(snapshot.model, 'gemini-4-neon');
+  assert.equal(snapshot.effort, 'xhigh');
+  assert.ok(fs.existsSync(snapshotPath));
+
+  const transferScript = path.resolve('plugins/gemini/scripts/transfer.mjs');
+  const cli = run('node', [transferScript, '--engine', 'agy', '--model', 'gemini-4-neon', '--effort', 'xhigh', 'hand off'], {
+    cwd: tmpDir
+  });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.match(cli.stdout, /agy --add-dir \. --model gemini-4-neon --effort xhigh /);
 });
 
 test('buildTransferSnapshot creates valid snapshot with model and effort', (t) => {

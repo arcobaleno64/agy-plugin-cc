@@ -183,8 +183,8 @@ AGY 請用 `/gemini:setup --engine agy` 驗證所選引擎；auto／Gemini 請�
 | `--resume-last` | 繼續最近一次的 Gemini 工作階段。**在 gemini 引擎上與 `--write` 併用會被拒絕**：`gemini --resume` 只接受 `latest` 或索引數字，無法指名特定對話，接續到的可能是別的專案——而編輯會落到那裡。請改用 `--engine agy`（以 id 釘住對話），或不帶 `--write` 接續。 |
 | `--fresh` | 強制開啟全新 Gemini 工作階段，忽略可接續的執行緒 |
 | `--engine <gemini\|agy\|auto>` | 覆蓋引擎選擇 |
-| `--model <別名\|ID>` | 指定模型。Gemini 解析其別名；AGY 1.1.10+ 要求使用 `agy models` 列出的精確 model ID。AGY 的模型選擇不可與 `--effort` 或雙引擎（`--engines gemini,agy`）審查合併。 |
-| `--effort <low\|medium\|high\|xhigh>` | Gemini 將 effort 映射為模型；AGY 1.1.10+ 在未指定 AGY model 時，原生傳遞 `low`、`medium` 或 `high` 推理強度。 |
+| `--model <別名\|ID>` | 指定模型。Gemini 解析其別名；AGY 接受 `agy models` 列出的精確 ID 或基礎模型名稱（AGY 1.3.4+，可搭配相容的 `--effort`）。雙引擎（`--engines gemini,agy`）審查不可使用 `--model`。 |
+| `--effort <low\|medium\|high\|xhigh>` | Gemini 將 effort 映射為模型；AGY 原生傳遞 `low`、`medium`、`high` 或 `xhigh`（`xhigh` 需支援的 AGY 1.5+ 模型家族）推理強度，可單獨使用或搭配相容的 AGY `--model`。 |
 
 ### `/gemini:transfer [instructions...]`
 
@@ -193,8 +193,8 @@ AGY 請用 `/gemini:setup --engine agy` 驗證所選引擎；auto／Gemini 請�
 | 旗標 | 說明 |
 |---|---|
 | `--engine <gemini\|agy\|auto>` | 決定輸出哪一種接手命令；`auto`（預設）兩種都印 |
-| `--model <ID>` | 帶入產生命令的模型指定。AGY 要求使用 `agy models` 列出的精確 ID |
-| `--effort <low\|medium\|high\|xhigh>` | 帶入產生之 AGY 命令的推理強度，不可與 `--model` 併用。**AGY 只接受 `low`、`medium`、`high`**——`xhigh` 產生的命令會被 AGY 拒絕。產生的 **gemini** 命令則完全不帶 effort 旗標 |
+| `--model <ID>` | 帶入產生之終端機指令的模型指定。AGY 接受 `agy models` 列出的精確 ID 或基礎模型名稱（AGY 1.3.4+） |
+| `--effort <low\|medium\|high\|xhigh>` | 帶入產生之 AGY 終端機指令的推理強度（`low`、`medium`、`high` 或 `xhigh`；`xhigh` 需支援的 AGY 1.5+ 模型家族，可與相容的 AGY `--model` 併用）。產生的 **gemini** 指令則完全不帶 effort 旗標 |
 
 ### `/gemini:review`
 
@@ -208,7 +208,7 @@ AGY 請用 `/gemini:setup --engine agy` 驗證所選引擎；auto／Gemini 請�
 | `--scope <auto\|working-tree\|branch>` | Diff 範圍 |
 | `--engine <gemini\|agy\|auto>` | 覆蓋引擎 |
 | `--model <別名\|ID>` | 指定模型 |
-| `--effort <level>` | Gemini 的模型選擇；未指定 AGY model 時的 AGY 1.1.10+ 原生推理強度（`low`、`medium`、`high`） |
+| `--effort <level>` | Gemini 的模型選擇；AGY 的原生推理強度（`low`、`medium`、`high`，以及支援的 AGY 1.5+ 模型上可用的 `xhigh`），可單獨使用或搭配相容 `--model` |
 | `--engines gemini,agy` | 同時以兩個引擎各跑一次獨立的盲審。與 `--engine` 互斥，且不可與 AGY 的模型選擇併用 |
 
 ### `/gemini:adversarial-review [焦點]`
@@ -222,7 +222,7 @@ AGY 請用 `/gemini:setup --engine agy` 驗證所選引擎；auto／Gemini 請�
 | `--scope <auto\|working-tree\|branch>` | Diff 範圍 |
 | `--engine <gemini\|agy\|auto>` | 覆蓋引擎 |
 | `--model <別名\|ID>` | 指定模型 |
-| `--effort <level>` | Gemini 的模型選擇；未指定 AGY model 時的 AGY 1.1.10+ 原生推理強度（`low`、`medium`、`high`） |
+| `--effort <level>` | Gemini 的模型選擇；AGY 的原生推理強度（`low`、`medium`、`high`，以及支援的 AGY 1.5+ 模型上可用的 `xhigh`），可單獨使用或搭配相容 `--model` |
 
 ### `/gemini:setup`
 
@@ -327,7 +327,7 @@ AGY 請用 `/gemini:setup --engine agy` 驗證所選引擎；auto／Gemini 請�
 - **CLI probe snapshot。** 上表最後於 2026-08-05 對 Gemini API 模型清單複驗，所用的六個 id 全數有效。Google 可能隨時下架 preview id。若某別名無法解析，以 `--model <精確 ID>` 覆蓋——任何非已知別名之值將原樣透傳給 CLI。
 - **Gemini 3.5 可用性已變動。** 2026-06-02 實測時 `gemini-3.5-flash` 與 `gemini-3.5-pro` 皆回 `404 ModelNotFound`；至 2026-08-05，`gemini-3.5-flash` 已為 GA，`gemini-3.5-pro` 仍不存在。未知或不可用 model ID 會優雅降級至 GA fallback。
 - **模型優雅降級。** 若所請求之 model id 在你的 gemini CLI 上找不到（preview/已退役 id，或 CLI 版本落差），外掛會**以 GA fallback `gemini-2.5-flash` 重試一次**並印出明確提示——讓過時 id 優雅降級，而非硬性失敗。
-- **AGY 1.1.10+ 的 model 與推理強度選擇。** 使用 `agy models` 所列的 `--model <精確 ID>`，或原生的 `--effort <low|medium|high>`，二者互斥。AGY 的 model ID 不是 Gemini alias；雙引擎審查不可使用 `--model`，因為 model ID 具引擎特性。
+- **AGY 的 model 與推理強度選擇。** 以 `--model` 傳入 `agy models` 所列的精確 ID 或基礎模型名稱（AGY 1.3.4+），並／或傳入原生 `--effort <low|medium|high|xhigh>`（`xhigh` 需支援的 AGY 1.5+ 模型家族）。相容的 `(model, effort)` 組合可併用，不相容的組合會由 AGY 於執行期拒絕（回報 `model-unavailable`）。AGY 的 model ID 不是 Gemini alias、`none`/`minimal` 等級僅限 Gemini 引擎；雙引擎審查不可使用 `--model`，因為 model ID 具引擎特性。
 
 ---
 
@@ -342,9 +342,9 @@ AGY 請用 `/gemini:setup --engine agy` 驗證所選引擎；auto／Gemini 請�
 
 > **唯有 gemini 具備 CLI 實際會使用的憑證時，才算可用。** 認定來源為 `GEMINI_API_KEY`／`GOOGLE_API_KEY`、`~/.gemini/oauth_creds.json`，或 Gemini CLI 0.53.1 存放於作業系統 keychain 的兩個項目（`gemini-cli-api-key/default-api-key`、`gemini-cli-oauth/main-account`）。keychain **只檢查存在與否**，絕不讀取其值；可用 `GEMINI_COMPANION_DISABLE_KEYCHAIN=1` 關閉探測，代價是 `auto` 可能略過憑證已看不見的 gemini。詳見 [`PRIVACY.md`](PRIVACY.md)。有一種情況刻意不偵測：當 keychain 不可用時，CLI 會退回一個所有 service 共用的加密檔案，其存在與否無法區分是 gemini 憑證還是其他 token，因此不做臆測——該情境請直接使用 `--engine gemini`。
 
-> **AGY 1.1.10+ 選擇機制：** 使用 `agy models` 所列的 `--model <精確 ID>`，或使用 `--effort <low|medium|high>` 二者之一。Gemini alias 不是有效的 AGY model ID，model 與 effort 不可合併；雙引擎審查不可使用 `--model`，因為 model ID 具引擎特性。Gemini 仍維持其獨立的 alias 與 effort-to-model 映射。
+> **AGY 選擇機制：** 以 `--model` 傳入 `agy models` 所列的精確 ID 或基礎模型名稱（AGY 1.3.4+），並／或使用原生 `--effort <low|medium|high|xhigh>`（`xhigh` 需支援的 AGY 1.5+ 模型家族）。相容的 `(model, effort)` 組合可併用，不相容組合由 AGY 於執行期拒絕；Gemini alias 與 `none`/`minimal` 等級在 AGY 端會被拒絕，且雙引擎審查不可使用 `--model`，因為 model ID 具引擎特性。Gemini 仍維持其獨立的 alias 與 effort-to-model 映射。
 
-> **AGY 以原生 JSON envelope 作答。** `--output-format stream-json` 於 stdout 回傳回應、conversation ID 與終止狀態，另附讓中斷的執行仍可判讀的進度事件。該 envelope 即權威來源，不需要 brain root。一項後果：AGY 結果不再顯示推理摘要區塊——envelope 只有 `thinking_tokens` 計數、沒有 thinking 文字。Gemini 引擎不受影響，其推理摘要取自 stderr。
+> **AGY 以原生 JSON envelope 作答。** `--output-format stream-json` 會於 stdout 即時串流輸出 `init`、工具與步驟進度以及漸進式 delta，最後再送出權威終端 envelope（中途結束時亦含 `finished_reason`，例如 `print_timeout` 或 `interrupted`），讓 `/gemini:status` 與工作記錄檔在執行中即時更新，且不需任何 brain root。AGY 審查另會傳入 `--json-schema`（`schemas/review-output.schema.json`），於未中斷的 `SUCCESS` `result` 事件直接讀取 `structured_output`（若被中斷則回退解析 `response` 或搶救的串流 delta）。一項後果：AGY 結果不再顯示推理摘要區塊——envelope 只有 `thinking_tokens` 計數、沒有 thinking 文字。Gemini 引擎不受影響，其推理摘要取自 stderr。
 >
 > 磁碟 transcript 仍會被讀取，但僅限一種情況，且不再是版本 fallback：AGY 在印出任何東西之前就被殺掉。那個 turn 已經跑過、已經計費，而 transcript 是它產出內容唯一倖存的副本。有印出 envelope 的執行完全不會碰它。已知 brain root 為 `~/.gemini/antigravity-cli/brain` 與 `~/.antigravity-cli/brain`；兩者皆不存在時，該搶救路徑就不會啟動，執行會如實回報它真正遇到的逾時。
 
@@ -352,7 +352,7 @@ AGY 請用 `/gemini:setup --engine agy` 驗證所選引擎；auto／Gemini 請�
 
 ## 安全性
 
-- **Stdin 傳遞**：兩個引擎的每一個 prompt 都透過 Node.js `spawnSync` 的 `input` 傳遞，不進入 argv。positional 路徑與其 24,000 字元上限已隨 AGY 版本下限一併移除——需要它們的那些版本在引擎偵測階段就被拒絕。
+- **Stdin 傳遞**：兩個引擎的每一個 prompt 都透過子程序 `stdin` 傳遞（AGY 即時回合與審查使用 `spawn`／`runCommandStreaming`；Gemini 與探測使用 `spawnSync`／`runCommand`），不進入 argv。positional 路徑與其 24,000 字元上限已隨 AGY 版本下限一併移除——需要它們的那些版本在引擎偵測階段就被拒絕。
 - **Windows process 邊界**：Gemini 的 npm `.cmd` shim 以 `shell:true` 啟動，但 prompt 留在 stdin，argv 只有已驗證旗標。AGY 必須解析成絕對 `.exe`，並固定以 `shell:false` 啟動。
 - **Git process 邊界**：repository-derived ref 一律以 literal argv 與 `shell:false` 傳給 Git（Windows 亦同）；Git helper 不繼承 `.cmd` wrapper fallback。此處與上游 Codex 外掛 [v1.0.6 移除 Git shell expansion](https://github.com/openai/codex-plugin-cc/releases/tag/v1.0.6) 的 hardening 方向一致。
 - **DEP0190 警告屬無害**：於 Windows 上可能見到 `(node:NNN) [DEP0190] DeprecationWarning: Passing args to a child process with shell option true can lead to security vulnerabilities, as the arguments are not escaped, only concatenated.`。此處**可安心忽略**——該 deprecation 針對的是在 `shell: true` 下把*提示內容*放入 argv，但本外掛的 gemini 引擎從不如此：提示走 stdin，僅受控旗標進入 argv（且各自驗證，如 model id 須符合 `^[A-Za-z0-9][A-Za-z0-9._-]*$`）。此警告是 Node 對該通用模式的提醒，並非本程式路徑中的實際注入點。
@@ -388,7 +388,8 @@ Claude Code
        └─ gemini-companion.mjs task
             ├─ detectEngine()        → gemini | agy
             ├─ buildCliArgs()        → 依版本組合引數
-            ├─ runCommand()          → spawnSync
+            ├─ runCommandStreaming() → spawn（即時 AGY stream-json 串流）
+            │    └─ 或 runCommand()  → spawnSync（Gemini 與探測）
             │    input: prompt       ← Gemini + AGY ≥1.1.2
             └─ renderTaskResult()   → Markdown 輸出至 Claude
 ```

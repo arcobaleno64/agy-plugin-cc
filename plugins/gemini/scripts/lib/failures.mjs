@@ -524,6 +524,18 @@ export function classifyCliFailure(input = {}) {
     return normalizeFailure("timeout", data);
   }
 
+  // AGY 1.2.14+ rejects a missing or non-object `--json-schema` at startup (exit 1,
+  // 0 turns, empty stdout) with `Error: invalid --json-schema: ...` on stderr.
+  // Retrying the same broken schema path cannot succeed.
+  if (/invalid --json-schema/i.test(structuredText)) {
+    return normalizeFailure("invalid-json", {
+      ...data,
+      retryable: false,
+      summary: data.summary ?? "AGY rejected the `--json-schema` contract.",
+      detail: data.detail ?? (firstLine(structuredText) || null)
+    });
+  }
+
   if (data.invalidJson || /invalid json|JSON\.parse|Could not parse structured JSON|unexpected token/i.test(structuredText)) {
     return normalizeFailure("invalid-json", data);
   }

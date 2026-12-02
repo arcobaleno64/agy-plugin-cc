@@ -55,5 +55,4 @@ interactive terminal.
 If the command reports a failure, relay the error verbatim and stop. The
 expected failures are a clean working tree with no instructions, a git
 repository in conflict state (`MERGE_HEAD`, `REBASE_HEAD`, `CHERRY_PICK_HEAD`),
-an unknown `--engine` value, `--model` combined with `--effort` (AGY 1.1.5+
-treats them as mutually exclusive), and an unreadable `--instructions-file`.
+an unknown `--engine` value, and an unreadable `--instructions-file`.

@@ -228,9 +228,12 @@ test("AGY requires an exact model ID and preserves safe explicit IDs", () => {
 });
 
 test("AGY accepts only its documented effort levels", () => {
-  assert.deepEqual([...AGY_EFFORT_LEVELS], ["low", "medium", "high"]);
+  assert.deepEqual([...AGY_EFFORT_LEVELS], ["low", "medium", "high", "xhigh"]);
   assert.equal(normalizeAgyEffort("HIGH"), "high");
-  assert.throws(() => normalizeAgyEffort("xhigh"), /AGY supports --effort values/);
+  assert.equal(normalizeAgyEffort("XHIGH"), "xhigh");
+  for (const unsupported of ["minimal", "none", "max"]) {
+    assert.throws(() => normalizeAgyEffort(unsupported), /AGY supports --effort values/);
+  }
 });
 
 // These three used to assert a preflight that refused a NUL byte or a prompt
@@ -267,17 +270,20 @@ test("AGY stdin mode omits --print and prompt while preserving execution flags",
   assert.deepEqual(args.slice(-2), ["--print-timeout", "105s"]);
 });
 
-test("AGY forwards an explicit model ID or effort as literal argv", () => {
+test("AGY forwards an explicit model ID, effort, or base model paired with effort as literal argv", () => {
   const modelArgs = buildCliArgs("agy", { prompt: "hello", model: "gemini-3.6-flash-high" });
   const effortArgs = buildCliArgs("agy", { prompt: "hello", effort: "high" });
+  const pairedArgs = buildCliArgs("agy", { prompt: "hello", model: "gemini-4-neon", effort: "xhigh" });
   // By position of the flag, not by position in argv: --disable-slash-commands is
   // unconditional since the version floor, so a slice(0, 2) here was asserting
   // where the flag sits rather than that it carries its value.
   assert.deepEqual(modelArgs.slice(modelArgs.indexOf("--model"), modelArgs.indexOf("--model") + 2), ["--model", "gemini-3.6-flash-high"]);
   assert.deepEqual(effortArgs.slice(effortArgs.indexOf("--effort"), effortArgs.indexOf("--effort") + 2), ["--effort", "high"]);
+  assert.deepEqual(pairedArgs.slice(pairedArgs.indexOf("--model"), pairedArgs.indexOf("--model") + 2), ["--model", "gemini-4-neon"]);
+  assert.deepEqual(pairedArgs.slice(pairedArgs.indexOf("--effort"), pairedArgs.indexOf("--effort") + 2), ["--effort", "xhigh"]);
   assert.throws(
-    () => buildCliArgs("agy", { prompt: "hello", model: "gemini-3.6-flash-high", effort: "high" }),
-    /cannot combine --model with --effort/
+    () => buildCliArgs("agy", { prompt: "hello", model: "pro", effort: "high" }),
+    /does not accept the Gemini model alias/
   );
 });
 
@@ -306,6 +312,33 @@ test("agy asks for stream-json whenever structured output is requested", () => {
   // Never requested when the caller did not ask for structured output.
   const plain = buildCliArgs("agy", { prompt: "hello", agyVersion: "1.1.24" });
   assert.ok(!plain.includes("--output-format"));
+});
+
+test("buildCliArgs forwards and validates --json-schema on AGY only", () => {
+  const schemaPath = path.resolve("plugins/gemini/schemas/review-output.schema.json");
+  const reviewArgs = buildCliArgs("agy", {
+    prompt: "review",
+    outputJson: true,
+    jsonSchemaFile: schemaPath,
+    timeoutMs: 105_000
+  });
+  const schemaAt = reviewArgs.indexOf("--json-schema");
+  assert.notEqual(schemaAt, -1);
+  assert.equal(reviewArgs[schemaAt + 1], schemaPath);
+  assert.deepEqual(reviewArgs.slice(-2), ["--print-timeout", "105s"]);
+
+  const taskArgs = buildCliArgs("agy", { prompt: "task", outputJson: true });
+  assert.ok(!taskArgs.includes("--json-schema"));
+
+  const geminiArgs = buildCliArgs("gemini", { prompt: "review", outputJson: true, jsonSchemaFile: schemaPath });
+  assert.ok(!geminiArgs.includes("--json-schema"));
+
+  for (const invalid of ["", "relative/schema.json", `${schemaPath}\u0000bad`]) {
+    assert.throws(
+      () => buildCliArgs("agy", { prompt: "review", outputJson: true, jsonSchemaFile: invalid }),
+      /jsonSchemaFile must be a non-empty absolute path/
+    );
+  }
 });
 
 test("agy write turn adds --new-project so files land in cwd, not agy's scratch dir", () => {

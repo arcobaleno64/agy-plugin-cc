@@ -12,22 +12,19 @@
 // stream-json emits progress as it happens, so a cut-off run can at least say
 // how far it got, and a run cut off *while answering* keeps the part it wrote.
 //
-// No async rewrite is needed to collect it. spawnSync keeps what the child had
-// written when its timeout kills it — measured against a child emitting a line
-// every 20ms, 20/46/94 lines survived timeouts of 800/1500/3000ms, with
-// `signal: SIGTERM`. (Two earlier measurements suggesting otherwise were wrong:
-// the child had failed on a `node -e` quoting error and written nothing, which
-// shows up as `status: 1, signal: null` rather than a signal.) So the existing
-// synchronous runCommand is enough, and the streaming path that was written for
-// this was removed rather than kept as a second spawn implementation.
+// `runCommandStreaming` consumes stdout line by line for live AGY turns and
+// reviews so `/gemini:status` and job logs receive real-time `init`, tool,
+// response, and `result` progress updates without waiting for process exit.
+// Synchronous `runCommand` (`spawnSync`) remains in place for non-streaming
+// commands and mocked command tests.
 //
-// THE SHAPE, AS MEASURED (AGY 1.1.12)
-// -----------------------------------
+// THE SHAPE, AS MEASURED (AGY 1.1.12 – 1.5.21)
+// --------------------------------------------
 // One JSON object per line, keyed by `event` — not `type`:
 //
-//   {"event":"init","conversation_id":"…","init":{cwd,tools,permission_mode}}
-//   {"event":"step_update","step_update":{conversation_id,step_index,state,step_type,…}}
-//   {"event":"result","result":{conversation_id,status,response,duration_seconds,num_turns,usage}}
+//   {"event":"init","conversation_id":"…","init":{cwd,tools,permission_mode,model}}
+//   {"event":"step_update","step_update":{conversation_id,step_index,state,step_type,tool_name,tool_info,…}}
+//   {"event":"result","result":{conversation_id,status,finished_reason,response,structured_output,duration_seconds,num_turns,usage}}
 //
 // `step_type` has been seen as user_input, unknown, agent_response and
 // checkpoint; `state` as ACTIVE and DONE. `text_delta` appears only on
@@ -39,6 +36,7 @@
 // unparseable line, or a missing field is counted and skipped: this reader's job
 // is to salvage what it can, so it must never be the thing that fails.
 
+import path from "node:path";
 import { AGY_POLICY_DENIED_RE } from "./failures.mjs";
 
 const AGENT_RESPONSE_STEP = "agent_response";
@@ -46,8 +44,139 @@ const MAX_DENIED_TOOLS = 20;
 const MAX_DENIED_TOOL_NAME_CHARS = 80;
 const MAX_DENIED_TRACKED_KEYS = 500;
 const MAX_DENIED_MESSAGE_CHARS = 240;
+const MAX_PROGRESS_COMMAND_CHARS = 72;
+const MAX_PROGRESS_TRACKED_KEYS = 500;
 
-export function createAgyStreamReader() {
+function shortenText(text, maxChars = MAX_PROGRESS_COMMAND_CHARS) {
+  const normalized = String(text ?? "").replace(/\s+/g, " ").trim();
+  if (!normalized) return "";
+  if (normalized.length <= maxChars) return normalized;
+  return `${normalized.slice(0, Math.max(0, maxChars - 3)).trimEnd()}...`;
+}
+
+function safeBasename(rawPath) {
+  if (typeof rawPath !== "string") return null;
+  const trimmed = rawPath.trim().replace(/[\\/]+$/, "");
+  if (!trimmed) return null;
+  const normalized = trimmed.replace(/\\/g, "/");
+  const base = path.posix.basename(normalized);
+  return base || null;
+}
+
+function looksLikeVerificationCommand(cmd) {
+  return /\b(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+(?:test|verify|lint|typecheck|check|build))\b|\b(?:node\s+--test|pytest|vitest|jest|mocha|cargo\s+test|go\s+test|dotnet\s+test|mvn\s+test|gradle\s+test|tsc)\b/i.test(
+    cmd
+  );
+}
+
+function describeToolProgress(step) {
+  const rawName =
+    (typeof step.tool_name === "string" && step.tool_name.trim()) ||
+    (typeof step.tool_info?.name === "string" && step.tool_info.name.trim()) ||
+    "";
+  const params =
+    step.tool_info?.parameters &&
+    typeof step.tool_info.parameters === "object" &&
+    !Array.isArray(step.tool_info.parameters)
+      ? step.tool_info.parameters
+      : null;
+
+  const targetFile =
+    safeBasename(params?.TargetFile) ||
+    safeBasename(params?.Path) ||
+    safeBasename(params?.path) ||
+    safeBasename(params?.file_path) ||
+    safeBasename(params?.filePath);
+
+  if (rawName === "read_file" || rawName === "view_file") {
+    return {
+      phase: "investigating",
+      label: targetFile ? `Reading ${targetFile}` : "Reading file",
+    };
+  }
+  if (rawName === "grep_search") {
+    return { phase: "investigating", label: "Searching workspace" };
+  }
+  if (rawName === "find_by_name") {
+    return { phase: "investigating", label: "Listing matching files" };
+  }
+  if (rawName === "list_dir") {
+    return { phase: "investigating", label: "Listing directory" };
+  }
+  if (rawName === "search_web") {
+    return { phase: "investigating", label: "Searching web" };
+  }
+  if (rawName === "read_url_content") {
+    return { phase: "investigating", label: "Reading web reference" };
+  }
+  if (
+    rawName === "edit_file" ||
+    rawName === "write_file" ||
+    rawName === "replace_file_content" ||
+    rawName === "multi_replace_file_content" ||
+    rawName === "write_to_file"
+  ) {
+    return {
+      phase: "editing",
+      label: targetFile ? `Editing ${targetFile}` : "Editing file",
+    };
+  }
+  if (rawName === "run_command") {
+    const rawCmd =
+      (typeof params?.CommandLine === "string" && params.CommandLine) ||
+      (typeof params?.commandLine === "string" && params.commandLine) ||
+      (typeof params?.command === "string" && params.command) ||
+      "";
+    const summary = shortenText(rawCmd, MAX_PROGRESS_COMMAND_CHARS);
+    if (!summary) {
+      return { phase: "running", label: "Running command" };
+    }
+    return {
+      phase: looksLikeVerificationCommand(summary) ? "verifying" : "running",
+      label: `Running ${summary}`,
+    };
+  }
+  if (rawName) {
+    return {
+      phase: "running",
+      label: `Running tool ${shortenText(rawName, 40)}`,
+    };
+  }
+  return { phase: "running", label: "Running tool" };
+}
+
+export function createAgyStreamReader({ onProgress = null } = {}) {
+  const reportProgress = typeof onProgress === "function" ? onProgress : null;
+  let emittedInit = false;
+  let emittedResponseStart = false;
+  let emittedResultProgress = false;
+  let currentPhase = null;
+  let lastNamelessToolLabel = null;
+  const emittedToolStepKeys = new Set();
+  const emittedToolErrorKeys = new Set();
+
+  function emitProgress(payload) {
+    if (!reportProgress) {
+      return;
+    }
+    try {
+      reportProgress(payload);
+    } catch {
+      // Progress sink failures must not break stream parsing.
+    }
+  }
+
+  function trackBoundedKey(set, key) {
+    if (set.has(key)) {
+      return false;
+    }
+    if (set.size >= MAX_PROGRESS_TRACKED_KEYS) {
+      const oldest = set.values().next().value;
+      set.delete(oldest);
+    }
+    set.add(key);
+    return true;
+  }
   const state = {
     conversationId: null,
     initConversationId: null,
@@ -138,6 +267,16 @@ export function createAgyStreamReader() {
 
       state.initCwd = eventCwd;
       state.initConversationId = eventConvId;
+      if (!emittedInit) {
+        emittedInit = true;
+        currentPhase = "investigating";
+        const model = typeof event.init?.model === "string" ? event.init.model.trim() : "";
+        emitProgress({
+          phase: "investigating",
+          message: model ? `AGY session initialized (${model}).` : "AGY session initialized.",
+          ...(state.conversationId ? { threadId: state.conversationId } : {}),
+        });
+      }
       return;
     }
 
@@ -168,6 +307,8 @@ export function createAgyStreamReader() {
       state.steps.push(record);
       state.lastStep = record;
 
+      const stepKey = record.index !== null ? `step:${record.index}` : null;
+
       if (record.type === "tool" && (record.state === "ERROR" || Boolean(step.tool_info?.error))) {
         const rawToolName =
           (typeof step.tool_name === "string" && step.tool_name) ||
@@ -176,7 +317,8 @@ export function createAgyStreamReader() {
         const toolName = rawToolName.slice(0, MAX_DENIED_TOOL_NAME_CHARS);
         const err = step.tool_info?.error;
         const errMessage = typeof err === "string" ? err : err?.message;
-        if (typeof errMessage === "string" && AGY_POLICY_DENIED_RE.test(errMessage)) {
+        const isPolicyDenied = typeof errMessage === "string" && AGY_POLICY_DENIED_RE.test(errMessage);
+        if (isPolicyDenied) {
           const conv = (typeof step.conversation_id === "string" && step.conversation_id) || state.conversationId || "";
           const indexKey = record.index !== null ? record.index : `ev-${state.events}`;
           const dedupeKey = `${conv}:${indexKey}:${toolName}`;
@@ -196,12 +338,42 @@ export function createAgyStreamReader() {
             }
           }
         }
+        const errNoticeKey = stepKey ?? `err:${toolName}`;
+        if (trackBoundedKey(emittedToolErrorKeys, errNoticeKey)) {
+          emitProgress({
+            phase: currentPhase ?? "running",
+            message: isPolicyDenied
+              ? `AGY tool denied by policy (${toolName}).`
+              : `AGY tool failed (${toolName}).`,
+          });
+        }
+      } else if (record.type === "tool") {
+        const info = describeToolProgress(step);
+        const shouldEmit = stepKey
+          ? trackBoundedKey(emittedToolStepKeys, stepKey)
+          : !(record.state === "DONE" && lastNamelessToolLabel === info.label);
+        if (shouldEmit) {
+          lastNamelessToolLabel = info.label;
+          currentPhase = info.phase;
+          emitProgress({
+            phase: info.phase,
+            message: `${info.label}.`,
+          });
+        }
       }
 
       // Only an agent_response delta is answer text. A delta on any other step
       // type would be something else entirely, and appending it would corrupt
       // the very output this exists to preserve.
       if (record.type === AGENT_RESPONSE_STEP && typeof step.text_delta === "string") {
+        if (step.text_delta.length > 0 && !emittedResponseStart) {
+          emittedResponseStart = true;
+          currentPhase = "finalizing";
+          emitProgress({
+            phase: "finalizing",
+            message: "Generating AGY response...",
+          });
+        }
         state.text += step.text_delta;
       }
       return;
@@ -217,12 +389,32 @@ export function createAgyStreamReader() {
         result.status.trim().length > 0 &&
         (result.conversation_id == null || typeof result.conversation_id === "string")
       ) {
-        const hasResultText = typeof result.response === "string" || typeof result.error === "string";
+        const hasStructuredOutput =
+          result.structured_output != null &&
+          typeof result.structured_output === "object" &&
+          !Array.isArray(result.structured_output);
+        const hasResultText =
+          typeof result.response === "string" ||
+          typeof result.error === "string" ||
+          hasStructuredOutput;
         if (!hasResultText && !result.conversation_id?.trim()) return;
 
         if (hasResultText || !state.resultObserved) state.envelope = result;
         state.resultObserved ||= hasResultText;
         noteConversationId(result.conversation_id);
+        if (!emittedResultProgress) {
+          emittedResultProgress = true;
+          currentPhase = "finalizing";
+          const finishReason =
+            typeof result.finished_reason === "string" ? result.finished_reason.trim() : "";
+          emitProgress({
+            phase: "finalizing",
+            message: finishReason
+              ? `AGY result received (${result.status}, finished_reason=${finishReason}).`
+              : `AGY result received (${result.status}).`,
+            ...(state.conversationId ? { threadId: state.conversationId } : {}),
+          });
+        }
       }
       return;
     }
