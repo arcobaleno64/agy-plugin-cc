@@ -5,7 +5,7 @@ sends it, and what it keeps. Every claim here is checkable against the source
 files cited beside it. If you find a statement that the code does not support,
 that is a bug — report it as described in [`SECURITY.md`](SECURITY.md).
 
-Applies to plugin version 0.25.x. Every claim below was re-checked against
+Applies to plugin version 0.26.x. Every claim below was re-checked against
 the source at that version, not carried forward.
 
 ---
@@ -77,20 +77,23 @@ redaction rule here ever saw. The limits and redaction above bound the plugin's
 contribution; they do not sandbox the engine. AGY offers no path boundary the
 plugin can enforce. Gemini CLI has a container sandbox, but the plugin neither
 enables it nor requires its Docker/Podman dependency, so no dispatched path has
-an enforced filesystem boundary. Both behaviors are measured in
-[`docs/THREAT-MODEL.md` §7.2](docs/THREAT-MODEL.md), which also records this as a
-known, unmitigated gap. If a workspace contains material that must not reach
-Google, do not run a delegated task in it.
+an enforced filesystem boundary. On AGY builds advertising `--settings`, the
+plugin writes a temporary one-shot `--settings` deny file (deleted on turn exit)
+and checks parent directories (up to 64 hops) for `.agents`/`.agent`/`_agents`/`_agent`
+customization files by existence only (`scripts/lib/agy-settings.mjs`). Both
+behaviors are measured in [`docs/THREAT-MODEL.md` §7.2](docs/THREAT-MODEL.md),
+which also records the remaining gaps. If a workspace contains material that must
+not reach Google, do not run a delegated task in it.
 
 ### Secret-file redaction
 
 Files whose names look like credential stores — `.env` and `.env.*`, `*.env`,
-`*.pem`, `*.key`, `*.p12`/`*.pfx`/`*.crt`/`*.keystore`, `.npmrc`,
-`credentials.json`, `*_creds.json`, `secret(s).json|yml|yaml|env`, anything
-matching `id_rsa` — have their contents replaced with a placeholder before the
-prompt is built. The diff header is kept, so the review still knows the file
-changed. One definition covers both the review and transfer paths
-(`scripts/lib/secrets.mjs`).
+`*.pem`, `*.key`, `*.p12`/`*.pfx`/`*.crt`/`*.keystore`, `.npmrc`, `.netrc`,
+`credentials.json`, `*_creds.json`, `secret(s).json|yml|yaml|env`, SSH private
+keys (`id_rsa`, `id_ed25519`, `id_ecdsa`, `id_dsa` prefixes excluding `*.pub`) —
+have their contents replaced with a placeholder before the prompt is built. The
+diff header is kept, so the review still knows the file changed. One definition
+covers both the review and transfer paths (`scripts/lib/secrets.mjs`).
 
 **Known limit, stated plainly:** detection is by filename only. A credential
 pasted into an ordinary source file, hardcoded in a config, or embedded in a
